@@ -134,11 +134,23 @@ class MainActivity : Activity() {
     private var openListConfig: OpenListConfig = OpenListConfig.EMPTY
     private var webDavClient: WebDavClient? = null
     private var currentTitle: String? = null
+    private var currentStatusLabel: String = ""
     private var playbackFromQueue = false
     private var lastError: String? = null
     private var playbackPaused = false
     private var audioTrackReadTimedOut = false
     private var audioTrackPollAttempts = 0
+    /** 起播后若长时间未进入 Playing，给出明确失败原因，避免 HUD 永远停在「准备中」。 */
+    private val playbackOpenTimeoutRunnable = Runnable {
+        if (!::mediaPlayer.isInitialized || mediaPlayer.isPlaying) return@Runnable
+        val label = currentStatusLabel
+        if (label.contains("正在打开") || label.contains("缓冲") || label.contains("准备")) {
+            val message = "播放失败：打开超时，请检查网盘地址、账号密码或文件编码"
+            lastError = message
+            setStatus(message)
+        }
+    }
+
     private val audioTrackPollRunnable = object : Runnable {
         override fun run() {
             if (!::audioTrackText.isInitialized || currentMediaUrl == null) return
@@ -237,6 +249,7 @@ class MainActivity : Activity() {
         stopControllerServer()
         progressHandler.removeCallbacks(progressTicker)
         roomHandler.removeCallbacks(audioTrackPollRunnable)
+        roomHandler.removeCallbacks(playbackOpenTimeoutRunnable)
         statusHandler.removeCallbacksAndMessages(null)
         interactionHandler.removeCallbacksAndMessages(null)
         if (::mediaPlayer.isInitialized) {
@@ -1323,8 +1336,13 @@ class MainActivity : Activity() {
         return true
     }
 
+    private fun isPlaybackOpening(): Boolean {
+        val label = currentStatusLabel
+        return label.contains("正在打开") || label.contains("缓冲") || label.contains("准备")
+    }
+
     private fun resumePlayback(): Boolean {
-        if (!::mediaPlayer.isInitialized || currentMediaUrl == null) return false
+        if (!::mediaPlayer.isInitialized || currentMediaUrl == null || isPlaybackOpening()) return false
         mediaPlayer.play()
         setStatus("正在播放")
         return true
@@ -1401,6 +1419,7 @@ class MainActivity : Activity() {
             currentIndex = -1,
             controllerUrl = controllerUrl.orEmpty(),
             message = "设备繁忙，请重试",
+            state = currentStatusLabel,
             compatMode = compatMode,
             allowInsecureTls = openListConfig.allowInsecureTls,
         )
@@ -1424,6 +1443,7 @@ class MainActivity : Activity() {
                     currentIndex = playQueue.currentIndex,
                     controllerUrl = controllerUrl.orEmpty(),
                     message = lastError,
+                    state = currentStatusLabel,
                     compatMode = compatMode,
                     allowInsecureTls = openListConfig.allowInsecureTls,
                 )
@@ -1759,6 +1779,8 @@ class MainActivity : Activity() {
         progressText.text = "00:00 / --:--"
         audioTrackText.text = AUDIO_TRACK_LOADING_TEXT
         startAudioTrackPolling()
+        roomHandler.removeCallbacks(playbackOpenTimeoutRunnable)
+        roomHandler.postDelayed(playbackOpenTimeoutRunnable, PLAYBACK_OPEN_TIMEOUT_MS)
         refreshAudioTrackText()
         logCurrentPlaybackUrl(url, sample, target)
 
@@ -1774,6 +1796,10 @@ class MainActivity : Activity() {
         if (httpAuth != null) {
             media.addOption(":http-user=${httpAuth.first}")
             media.addOption(":http-pwd=${httpAuth.second}")
+        }
+        // 网盘设置里勾选忽略证书校验时，libVLC 取流也要跳过 TLS 校验，否则会卡在打开媒体
+        if (openListConfig.allowInsecureTls) {
+            media.addOption(":http-verify-cert=0")
         }
         mediaPlayer.setMedia(media)
         media.release()
@@ -1917,6 +1943,7 @@ class MainActivity : Activity() {
             MediaPlayer.Event.Opening -> setStatus("正在打开媒体")
             MediaPlayer.Event.Buffering -> setStatus("缓冲中 ${event.buffering.toInt()}%")
             MediaPlayer.Event.Playing -> {
+                roomHandler.removeCallbacks(playbackOpenTimeoutRunnable)
                 playbackPaused = false
                 if (!roomModeActive) {
                     lastError = null
@@ -1973,6 +2000,7 @@ class MainActivity : Activity() {
             }
 
             MediaPlayer.Event.EncounteredError -> {
+                roomHandler.removeCallbacks(playbackOpenTimeoutRunnable)
                 if (consumeSuppressedReplacementTerminalEvent("failed")) {
                     return
                 }
@@ -2294,6 +2322,9 @@ class MainActivity : Activity() {
             setStatus("未加载媒体")
             return
         }
+        if (isPlaybackOpening()) {
+            return
+        }
 
         if (mediaPlayer.isPlaying) {
             mediaPlayer.pause()
@@ -2361,6 +2392,7 @@ class MainActivity : Activity() {
 
     private fun resetAudioTrackReadState() {
         roomHandler.removeCallbacks(audioTrackPollRunnable)
+        roomHandler.removeCallbacks(playbackOpenTimeoutRunnable)
         audioTrackReadTimedOut = false
         audioTrackPollAttempts = 0
     }
@@ -2385,6 +2417,7 @@ class MainActivity : Activity() {
     }
 
     private fun setStatus(value: String) {
+        currentStatusLabel = value
         Log.i(TAG, value)
         updateIdleStatus(value)
         updatePlaybackState(value)
@@ -3290,6 +3323,7 @@ class MainActivity : Activity() {
         private const val HEARTBEAT_INTERVAL_MS = 10_000L
         private const val SNAPSHOT_POLL_INTERVAL_MS = 5_000L
         private const val MEDIA_REPLACEMENT_SUPPRESSION_MS = 1_200L
+        private const val PLAYBACK_OPEN_TIMEOUT_MS = 25_000L
         private const val AUDIO_TRACK_POLL_INTERVAL_MS = 400L
         private const val AUDIO_TRACK_POLL_MAX_ATTEMPTS = 12
         private const val PLAYBACK_ERROR_RECOVERY_RETRIES = 1

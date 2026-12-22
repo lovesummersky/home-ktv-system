@@ -37,6 +37,7 @@ class ControllerServerTest {
             queue = listOf("稻香.mkv", "江南.mp4"),
             currentIndex = 0,
             controllerUrl = "http://192.168.1.20:8686/",
+            state = "正在播放",
             compatMode = true,
             allowInsecureTls = true,
         )
@@ -148,6 +149,7 @@ class ControllerServerTest {
         assertEquals(80, json.getInt("volume"))
         assertEquals(true, json.getBoolean("compatMode"))
         assertEquals(true, json.getBoolean("allowInsecureTls"))
+        assertEquals("正在播放", json.getString("state"))
     }
 
     @Test
@@ -246,6 +248,8 @@ class ControllerServerTest {
         assertTrue(body.contains("/api/compat"))
         assertTrue(body.contains("allowInsecureTls"))
         assertTrue(body.contains("公网"))
+        assertTrue(body.contains("stateLine"))
+        assertTrue(body.contains("准备中"))
     }
 
     @Test

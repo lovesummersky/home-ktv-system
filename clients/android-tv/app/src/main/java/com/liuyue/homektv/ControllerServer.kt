@@ -20,6 +20,7 @@ data class ControllerStatus(
     val currentIndex: Int,
     val controllerUrl: String,
     val message: String? = null,
+    val state: String = "",
     val compatMode: Boolean = false,
     val allowInsecureTls: Boolean = false,
 )
@@ -104,6 +105,7 @@ class ControllerServer(
             put("currentIndex", status.currentIndex)
             put("controllerUrl", status.controllerUrl)
             put("message", status.message ?: JSONObject.NULL)
+            put("state", status.state)
             put("compatMode", status.compatMode)
             put("allowInsecureTls", status.allowInsecureTls)
             put("queue", JSONArray().apply { status.queue.forEach { put(it) } })
@@ -336,6 +338,7 @@ label.check input{width:18px;height:18px;flex:0 0 auto;padding:0;accent-color:#2
     <button id="btnStop">⏹</button>
   </div>
   <div class="vol"><span>音量</span><input id="vol" type="range" min="0" max="100" value="80"><span id="volVal">80</span></div>
+  <div id="stateLine" class="meta">待播放</div>
 </section>
 
 <nav class="tabs">
@@ -405,7 +408,12 @@ function refreshStatus(){
     el('pos').textContent=fmt(pos);
     el('len').textContent=fmt(len);
     el('bar').style.width=len>0?Math.min(100,pos/len*100)+'%':'0%';
-    el('btnToggle').textContent=s.playing?'⏸':'▶';
+    var state=s.state||'';
+    var preparing=state.indexOf('正在打开')>=0 || state.indexOf('缓冲')>=0 || state.indexOf('准备中')>=0 || state.indexOf('正在读取')>=0;
+    var extra=(s.message&&state.indexOf(s.message)<0)?' · '+s.message:'';
+    el('stateLine').textContent=(state+extra)||'待播放';
+    el('btnToggle').textContent=preparing?'准备中':(s.playing?'⏸':'▶');
+    el('btnToggle').disabled=preparing;
     if(document.activeElement!==el('vol')){
       el('vol').value=s.volume;
       el('volVal').textContent=s.volume;
@@ -447,7 +455,11 @@ function itemRow(item,onPlay,onQueue,subText){
 }
 
 function playItem(item){
-  postJson('/api/play',{path:item.path,name:item.name}).then(function(){refreshStatus()});
+  el('searchMeta').textContent='已在电视上发起播放：'+item.name+' · 正在等待电视打开媒体…';
+  postJson('/api/play',{path:item.path,name:item.name}).then(function(r){
+    el('searchMeta').textContent=r.ok?'已在电视上发起播放：'+item.name:'播放指令失败：'+(r.message||'');
+    refreshStatus();
+  }).catch(function(e){el('searchMeta').textContent='请求失败：'+e});
 }
 function queueItem(item){
   postJson('/api/enqueue',{path:item.path,name:item.name}).then(function(r){

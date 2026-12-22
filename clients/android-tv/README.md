@@ -129,6 +129,8 @@ adb shell am start -W -n com.liuyue.homektv/.MainActivity --ez compatMode false
 - 媒体过滤：常见视频（mkv/mp4/avi/mov/ts/mpg/rmvb 等）与音频（mp3/flac/wav/m4a 等）扩展名。
 - 默认密码以明文存于应用私有 SharedPreferences，仅面向家庭局域网使用。
 - 音轨显示：起播后每 400ms 轮询一次 `audioTracks`（最多 4.8 秒），读到就显示「音轨 x/y」；libVLC 对 WebDAV 流一直不给轨道列表时回落为「默认音轨」，不会卡在「正在读取音轨」。
+- 手机遥控页会同步电视端的真实状态（含「准备中」与错误信息）；媒体打开期间播放按钮显示「准备中」并禁用，避免对尚未打开的流重复发播放指令；25 秒仍未开始播放会提示「播放失败：打开超时」。
+- 勾选「忽略 HTTPS 证书校验」时，libVLC 取流也会跳过 TLS 校验（`:http-verify-cert=0`），避免列目录成功但播放卡住。
 
 ### 远程（公网）OpenList WebDAV
 
