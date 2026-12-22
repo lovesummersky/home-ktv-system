@@ -124,7 +124,8 @@ adb shell am start -W -n com.liuyue.homektv/.MainActivity --ez compatMode false
 实现要点：
 
 - 协议只用 WebDAV：`PROPFIND Depth: 1` 列目录 + Basic Auth；播放直接走 WebDAV 文件地址，由 libVLC 取流（凭据同时写入 URL userinfo 与 `:http-user` / `:http-pwd` 媒体选项，日志会脱敏）。
-- 搜索限制：最多 200 条结果、240 个目录、5 层深度、12 秒超时，超出会返回 `truncated=true`。
+- 搜索限制：最多 200 条结果、240 个目录、5 层深度、20 秒超时，超出会返回 `truncated=true`。
+- 限流保护：目录扫描并发 3 路，所有 PROPFIND 请求经 `RequestPacer` 节流（默认 180ms 间隔 ≈ 5.5 req/s）；遇到 429/503 时按 `Retry-After` 与指数退避（间隔最多翻倍到 2s）自动重试 3 次，连续成功后缓慢恢复。多次重试仍被限流会提示「429 请求过于频繁」，此时把搜索根目录设小一些即可。
 - 媒体过滤：常见视频（mkv/mp4/avi/mov/ts/mpg/rmvb 等）与音频（mp3/flac/wav/m4a 等）扩展名。
 - 默认密码以明文存于应用私有 SharedPreferences，仅面向家庭局域网使用。
 
@@ -135,7 +136,7 @@ adb shell am start -W -n com.liuyue.homektv/.MainActivity --ez compatMode false
 - 地址支持 `https://pan.example.com/dav`、`https://pan.example.com:8443/openlist/dav`、IPv6 字面量等；不写协议时，局域网地址默认 `http://`，公网域名默认 `https://`。
 - 自动跟随 `301/302/303/307/308` 重定向（保留 `PROPFIND` 方法与 `Depth` 头，最多 4 跳）；跨域重定向不再携带 `Authorization`，避免凭据外泄。
 - 超时按公网延迟放宽：连接 10s、读取 25s、整体 45s。
-- 失败原因给出中文可读提示：域名解析失败、连接超时、端口不可达、401/403/404/405、HTTPS 证书校验失败等。
+- 失败原因给出中文可读提示：域名解析失败、连接超时、端口不可达、401/403/404/405、429 限流、503 不可用、HTTPS 证书校验失败等。
 - 自签名证书或内网反代：在「网盘设置」勾选「忽略 HTTPS 证书校验（自签名证书）」，配置项为 `OpenListConfig.allowInsecureTls`（默认关闭）。
 
 ## 播放规则

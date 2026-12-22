@@ -9,15 +9,22 @@ import org.junit.Test
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 
 class WebDavClientTest {
     private data class FakeEntry(val name: String, val isDir: Boolean, val size: Long = 0L)
 
+    /** 测试里把请求间隔压到 1ms，避免节流拖慢用例。 */
+    private fun fastPacer(maxIntervalMs: Long = 4L) = RequestPacer(initialIntervalMs = 1L, maxIntervalMs = maxIntervalMs)
+
     private class FakeWebDavServer(
         private val tree: Map<String, List<FakeEntry>>,
         private val expectedAuth: String? = null,
+        private val throttleFirst: Int = 0,
+        private val retryAfter: String? = null,
     ) : AutoCloseable {
         val requests: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        private val propfindCount = AtomicInteger(0)
         private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val baseUrl: String get() = "http://127.0.0.1:${server.address.port}/dav"
 
@@ -29,6 +36,12 @@ class WebDavClientTest {
                 exchange.requestBody.readBytes()
                 if (method != "PROPFIND") {
                     exchange.sendResponseHeaders(405, -1)
+                    exchange.close()
+                    return@createContext
+                }
+                if (throttleFirst > 0 && propfindCount.incrementAndGet() <= throttleFirst) {
+                    retryAfter?.let { exchange.responseHeaders.add("Retry-After", it) }
+                    exchange.sendResponseHeaders(429, -1)
                     exchange.close()
                     return@createContext
                 }
@@ -119,7 +132,7 @@ class WebDavClientTest {
         val auth = OpenListConfig("http://x/dav", "admin", "123456", "/").authorizationHeader()
         FakeWebDavServer(sampleTree(), expectedAuth = auth).use { server ->
             val config = OpenListConfig(server.baseUrl, "admin", "123456", "/")
-            val client = WebDavClient(config)
+            val client = WebDavClient(config, pacer = fastPacer())
 
             val entries = client.list("/")
             assertEquals(listOf("音乐", "电影", "readme.txt"), entries.map { it.name })
@@ -136,7 +149,7 @@ class WebDavClientTest {
     @Test
     fun throwsOnUnauthorized() {
         FakeWebDavServer(sampleTree(), expectedAuth = "Basic bogus").use { server ->
-            val client = WebDavClient(OpenListConfig(server.baseUrl, "admin", "wrong", "/"))
+            val client = WebDavClient(OpenListConfig(server.baseUrl, "admin", "wrong", "/"), pacer = fastPacer())
             val error = runCatching { client.list("/") }.exceptionOrNull()
             assertTrue(error is IOException)
             assertTrue(error!!.message!!.contains("401"))
@@ -146,7 +159,7 @@ class WebDavClientTest {
     @Test
     fun searchesNestedMediaByFileNameAndPath() {
         FakeWebDavServer(sampleTree()).use { server ->
-            val client = WebDavClient(OpenListConfig(server.baseUrl, "", "", "/"))
+            val client = WebDavClient(OpenListConfig(server.baseUrl, "", "", "/"), pacer = fastPacer())
 
             val byName = client.search("稻香")
             assertEquals(listOf("/音乐/周杰伦/稻香.mkv"), byName.items.map { it.path })
@@ -169,7 +182,7 @@ class WebDavClientTest {
     @Test
     fun cachesDirectoryListingsAcrossSearches() {
         FakeWebDavServer(sampleTree()).use { server ->
-            val client = WebDavClient(OpenListConfig(server.baseUrl, "", "", "/"))
+            val client = WebDavClient(OpenListConfig(server.baseUrl, "", "", "/"), pacer = fastPacer())
 
             val first = client.search("稻香")
             assertEquals(1, first.items.size)
@@ -189,7 +202,7 @@ class WebDavClientTest {
     @Test
     fun reportsErrorWhenRootMissing() {
         FakeWebDavServer(sampleTree()).use { server ->
-            val client = WebDavClient(OpenListConfig(server.baseUrl, "", "", "/不存在的根"))
+            val client = WebDavClient(OpenListConfig(server.baseUrl, "", "", "/不存在的根"), pacer = fastPacer())
             val outcome = client.search("稻香")
             assertTrue(outcome.items.isEmpty())
             assertNotNull(outcome.error)
@@ -205,7 +218,7 @@ class WebDavClientTest {
             bigTree["/目录$i"] = (0 until 10).map { FakeEntry("歌曲$i-$it.mp4", isDir = false, size = 1024L) }
         }
         FakeWebDavServer(bigTree).use { server ->
-            val client = WebDavClient(OpenListConfig(server.baseUrl, "", "", "/"))
+            val client = WebDavClient(OpenListConfig(server.baseUrl, "", "", "/"), pacer = fastPacer())
             val outcome = client.search("歌曲", maxResults = 12, maxDirs = 100, maxDepth = 3)
             assertEquals(12, outcome.items.size)
             assertTrue(outcome.truncated)
@@ -238,7 +251,7 @@ class WebDavClientTest {
         }
         server.start()
         try {
-            val client = WebDavClient(OpenListConfig("http://127.0.0.1:$port/dav", "", "", "/"))
+            val client = WebDavClient(OpenListConfig("http://127.0.0.1:$port/dav", "", "", "/"), pacer = fastPacer())
             val entries = client.list("/")
             assertEquals(listOf("稻香.mkv"), entries.map { it.name })
             assertEquals(listOf("PROPFIND /dav/", "PROPFIND /dav"), paths.toList())
@@ -282,7 +295,7 @@ class WebDavClientTest {
     @Test
     fun reportsUnreachableServerWithFriendlyMessage() {
         val closedPort = java.net.ServerSocket(0).use { it.localPort }
-        val client = WebDavClient(OpenListConfig("http://127.0.0.1:$closedPort/dav", "", "", "/"))
+        val client = WebDavClient(OpenListConfig("http://127.0.0.1:$closedPort/dav", "", "", "/"), pacer = fastPacer())
         val outcome = client.search("稻香")
         assertTrue(outcome.items.isEmpty())
         assertNotNull(outcome.error)
@@ -294,6 +307,62 @@ class WebDavClientTest {
         val config = OpenListConfig("https://pan.example.com/dav", "u", "p", "/", allowInsecureTls = true)
         assertTrue(config.allowInsecureTls)
         // 构造过程会初始化 trust-all SSLContext，确保不会抛异常
-        WebDavClient(config)
+        WebDavClient(config, pacer = fastPacer())
+    }
+
+    @Test
+    fun retriesAfterThrottlingAndSucceeds() {
+        FakeWebDavServer(sampleTree(), throttleFirst = 2, retryAfter = "0").use { server ->
+            val client = WebDavClient(OpenListConfig(server.baseUrl, "", "", "/"), pacer = fastPacer())
+            val entries = client.list("/")
+            assertEquals(listOf("音乐", "电影", "readme.txt"), entries.map { it.name })
+            // 两次 429 + 第三次成功
+            assertEquals(3, server.requests.size)
+        }
+    }
+
+    @Test
+    fun searchRecoversFromThrottledDirectory() {
+        FakeWebDavServer(sampleTree(), throttleFirst = 1, retryAfter = "0").use { server ->
+            val client = WebDavClient(OpenListConfig(server.baseUrl, "", "", "/"), pacer = fastPacer())
+            val outcome = client.search("稻香")
+            assertEquals(listOf("/音乐/周杰伦/稻香.mkv"), outcome.items.map { it.path })
+            assertEquals(null, outcome.error)
+        }
+    }
+
+    @Test
+    fun failsWithReadableMessageWhenAlwaysThrottled() {
+        FakeWebDavServer(sampleTree(), throttleFirst = 100, retryAfter = "0").use { server ->
+            val client = WebDavClient(OpenListConfig(server.baseUrl, "", "", "/"), pacer = fastPacer())
+            val error = runCatching { client.list("/") }.exceptionOrNull()
+            assertTrue(error is WebDavException)
+            assertTrue(error!!.message!!, error.message!!.contains("429"))
+            assertTrue(error.message!!, error.message!!.contains("频繁"))
+            // 首次 + 3 次重试
+            assertEquals(4, server.requests.size)
+        }
+    }
+
+    @Test
+    fun parsesRetryAfterHeader() {
+        assertEquals(5_000L, WebDavClient.parseRetryAfterMs("5"))
+        assertEquals(0L, WebDavClient.parseRetryAfterMs("0"))
+        assertEquals(null, WebDavClient.parseRetryAfterMs(null))
+        assertEquals(null, WebDavClient.parseRetryAfterMs("not-a-date"))
+        val future = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("GMT")
+        }.format(java.util.Date(System.currentTimeMillis() + 30_000L))
+        val parsed = WebDavClient.parseRetryAfterMs(future)
+        assertNotNull(parsed)
+        assertTrue(parsed!! in 1_000L..35_000L)
+    }
+
+    @Test
+    fun throttlingErrorMessagesAreReadable() {
+        val throttled = WebDavClient.friendlyHttpMessage(429, "Too Many Requests")
+        assertTrue(throttled.contains("429"))
+        assertTrue(throttled.contains("频繁"))
+        assertTrue(WebDavClient.friendlyHttpMessage(503, "Service Unavailable").contains("503"))
     }
 }

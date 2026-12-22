@@ -39,6 +39,7 @@ class WebDavClient(
     private val cacheTtlMs: Long = DEFAULT_CACHE_TTL_MS,
     private val maxCachedDirs: Int = DEFAULT_MAX_CACHED_DIRS,
     private val now: () -> Long = { System.currentTimeMillis() },
+    private val pacer: RequestPacer = RequestPacer(),
 ) {
     private data class CachedListing(val entries: List<WebDavEntry>, val fetchedAt: Long)
 
@@ -49,12 +50,12 @@ class WebDavClient(
 
     private val cache = ConcurrentHashMap<String, CachedListing>()
 
-    fun list(path: String, forceRefresh: Boolean = false): List<WebDavEntry> {
+    fun list(path: String, forceRefresh: Boolean = false, deadlineAt: Long? = null): List<WebDavEntry> {
         val normalized = OpenListConfig.normalizeRootPath(path)
         if (!forceRefresh) {
             cache[normalized]?.takeIf { now() - it.fetchedAt < cacheTtlMs }?.let { return it.entries }
         }
-        val entries = fetchListing(normalized)
+        val entries = fetchListing(normalized, deadlineAt)
         if (cache.size >= maxCachedDirs) cache.clear()
         cache[normalized] = CachedListing(entries, now())
         return entries
@@ -108,7 +109,7 @@ class WebDavClient(
                     frontier
                 }
                 val futures = batch.map { dir ->
-                    dir to pool.submit(Callable { runCatching { list(dir) } })
+                    dir to pool.submit(Callable { runCatching { list(dir, deadlineAt = deadline) } })
                 }
                 val nextFrontier = mutableListOf<String>()
                 var stop = false
@@ -159,20 +160,33 @@ class WebDavClient(
         }
 
         val sorted = MediaFiles.sortForQuery(results, trimmed)
+        val error = when {
+            sorted.isEmpty() -> lastError
+            // 部分目录被限流时结果可能不完整，提示用户但保留已扫到的内容
+            lastError != null && isThrottleMessage(lastError) ->
+                "部分目录被限流，结果可能不完整：$lastError"
+
+            else -> null
+        }
         return SearchOutcome(
             items = sorted,
             scannedDirs = scanned,
             truncated = truncated,
             elapsedMs = now() - started,
-            error = if (sorted.isEmpty()) lastError else null,
+            error = error,
         )
     }
 
-    private fun fetchListing(path: String): List<WebDavEntry> {
+    private fun isThrottleMessage(message: String): Boolean {
+        return message.contains("429") || message.contains("频繁") || message.contains("503")
+    }
+
+    private fun fetchListing(path: String, deadlineAt: Long?): List<WebDavEntry> {
+        val effectiveDeadline = deadlineAt ?: (now() + DEFAULT_LIST_DEADLINE_MS)
         var currentUrl = OpenListConfig.buildFileUrl(config.baseUrl, path)
         var redirects = 0
         while (true) {
-            val result = requestListing(currentUrl, path)
+            val result = requestListing(currentUrl, path, effectiveDeadline)
             val target = result.redirectTo
             if (target == null) return result.entries.orEmpty()
             redirects++
@@ -181,36 +195,74 @@ class WebDavClient(
         }
     }
 
-    private fun requestListing(url: String, path: String): ListingResult {
-        val requestBuilder = Request.Builder()
-            .url(url)
-            .method("PROPFIND", PROPFIND_BODY.toRequestBody(XML_MEDIA_TYPE))
-            .header("Depth", "1")
-        // 跨域重定向时不带凭据，避免把账号密码发到别的站点
-        if (OpenListConfig.sameOrigin(url, config.baseUrl)) {
-            config.authorizationHeader()?.let { requestBuilder.header("Authorization", it) }
-        }
+    private fun requestListing(url: String, path: String, deadlineAt: Long): ListingResult {
+        var throttleAttempts = 0
+        while (true) {
+            if (!pacer.acquire(deadlineAt)) {
+                throw WebDavException("WebDAV 请求排队超时：请稍后重试或缩小搜索根目录")
+            }
+            val requestBuilder = Request.Builder()
+                .url(url)
+                .method("PROPFIND", PROPFIND_BODY.toRequestBody(XML_MEDIA_TYPE))
+                .header("Depth", "1")
+            // 跨域重定向时不带凭据，避免把账号密码发到别的站点
+            if (OpenListConfig.sameOrigin(url, config.baseUrl)) {
+                config.authorizationHeader()?.let { requestBuilder.header("Authorization", it) }
+            }
 
-        val response = try {
-            http.newCall(requestBuilder.build()).execute()
-        } catch (error: IOException) {
-            throw WebDavException(friendlyError(error, url), error)
-        }
+            val response = try {
+                http.newCall(requestBuilder.build()).execute()
+            } catch (error: IOException) {
+                throw WebDavException(friendlyError(error, url), error)
+            }
 
-        response.use { res ->
-            if (res.code in REDIRECT_CODES) {
-                val location = res.header("Location")
-                if (location.isNullOrBlank()) {
-                    throw WebDavException("WebDAV ${res.code} 重定向缺少 Location 响应头")
+            var retryAfterMs: Long? = null
+            var throttled = false
+            var errorMessage: String? = null
+            var listing: ListingResult? = null
+
+            response.use { res ->
+                when {
+                    res.code == 429 || res.code == 503 -> {
+                        retryAfterMs = parseRetryAfterMs(res.header("Retry-After"))
+                        errorMessage = friendlyHttpMessage(res.code, res.message)
+                        throttled = true
+                    }
+
+                    res.code in REDIRECT_CODES -> {
+                        val location = res.header("Location")
+                        if (location.isNullOrBlank()) {
+                            errorMessage = "WebDAV ${res.code} 重定向缺少 Location 响应头"
+                        } else {
+                            listing = ListingResult(redirectTo = OpenListConfig.resolveRedirect(url, location))
+                        }
+                    }
+
+                    !res.isSuccessful -> errorMessage = friendlyHttpMessage(res.code, res.message)
+
+                    else -> {
+                        val body = res.body?.string().orEmpty()
+                        val entries = WebDavXml.parseMultistatus(body, config.baseUrl)
+                        listing = ListingResult(entries = entries.filterNot { it.path == path })
+                    }
                 }
-                return ListingResult(redirectTo = OpenListConfig.resolveRedirect(url, location))
             }
-            if (!res.isSuccessful) {
-                throw WebDavException(friendlyHttpMessage(res.code, res.message))
+
+            listing?.let { result ->
+                pacer.onSuccess()
+                return result
             }
-            val body = res.body?.string().orEmpty()
-            val entries = WebDavXml.parseMultistatus(body, config.baseUrl)
-            return ListingResult(entries = entries.filterNot { it.path == path })
+
+            if (throttled) {
+                val waitMs = minOf(retryAfterMs ?: 0L, RequestPacer.MAX_RETRY_WAIT_MS)
+                val canRetry = throttleAttempts < MAX_THROTTLE_RETRIES && now() + waitMs < deadlineAt
+                pacer.onThrottled(retryAfterMs)
+                if (canRetry) {
+                    throttleAttempts++
+                    continue
+                }
+            }
+            throw WebDavException(errorMessage ?: "WebDAV 请求失败")
         }
     }
 
@@ -237,11 +289,15 @@ class WebDavClient(
         const val DEFAULT_MAX_RESULTS = 200
         const val DEFAULT_MAX_DIRS = 240
         const val DEFAULT_MAX_DEPTH = 5
-        const val DEFAULT_SEARCH_TIMEOUT_MS = 12_000L
+        const val DEFAULT_SEARCH_TIMEOUT_MS = 20_000L
         private const val DEFAULT_CACHE_TTL_MS = 5 * 60_000L
         private const val DEFAULT_MAX_CACHED_DIRS = 1500
-        private const val SEARCH_PARALLELISM = 6
+        // 并发从 6 降到 3：配合 RequestPacer 节流，避免触发 OpenList 的 429 限流
+        private const val SEARCH_PARALLELISM = 3
         private const val MAX_REDIRECTS = 4
+        // 429/503 时最多重试次数（不含首次请求）
+        private const val MAX_THROTTLE_RETRIES = 3
+        private const val DEFAULT_LIST_DEADLINE_MS = 30_000L
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
         private const val PROPFIND_BODY =
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
@@ -279,12 +335,29 @@ class WebDavClient(
                 403 -> "WebDAV 403 无权限访问"
                 404 -> "WebDAV 404 路径不存在：请检查 WebDAV 地址与搜索根目录"
                 405 -> "WebDAV 405 不支持 PROPFIND：该地址可能不是 WebDAV 端点"
+                429 -> "WebDAV 429 请求过于频繁：OpenList 限流，已自动退避重试仍失败，请稍后再试或把搜索根目录设小一些"
+                503 -> "WebDAV 503 服务暂时不可用：已自动重试仍失败，请稍后再试"
                 in 500..599 -> "WebDAV $code 服务器内部错误"
                 else -> {
                     val detail = statusMessage.trim()
                     if (detail.isEmpty()) "WebDAV $code 请求失败" else "WebDAV $code $detail"
                 }
             }
+        }
+
+        /** 解析 Retry-After 响应头：支持秒数与 HTTP-date，解析不出返回 null。 */
+        fun parseRetryAfterMs(raw: String?): Long? {
+            val value = raw?.trim().orEmpty()
+            if (value.isEmpty()) return null
+            value.toLongOrNull()?.let { seconds ->
+                return (seconds.coerceAtLeast(0L) * 1000L).coerceAtMost(Long.MAX_VALUE)
+            }
+            return runCatching {
+                val format = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US)
+                format.timeZone = java.util.TimeZone.getTimeZone("GMT")
+                val at = format.parse(value)?.time ?: return@runCatching null
+                (at - System.currentTimeMillis()).coerceAtLeast(0L)
+            }.getOrNull()
         }
 
         fun friendlyError(error: Throwable, url: String): String {
