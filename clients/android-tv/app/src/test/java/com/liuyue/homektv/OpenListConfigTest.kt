@@ -1,7 +1,9 @@
 package com.liuyue.homektv
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OpenListConfigTest {
@@ -13,6 +15,57 @@ class OpenListConfigTest {
         assertEquals("https://pan.example.com/dav", OpenListConfig.normalizeBaseUrl("https://pan.example.com/dav"))
         assertEquals("http://nas.local:8080/custom/dav", OpenListConfig.normalizeBaseUrl("http://nas.local:8080/custom/dav/"))
         assertEquals("", OpenListConfig.normalizeBaseUrl("   "))
+    }
+
+    @Test
+    fun normalizesRemoteAddressesWithDefaultHttps() {
+        // 公网域名缺省协议按 https 处理，局域网仍是 http
+        assertEquals("https://pan.example.com/dav", OpenListConfig.normalizeBaseUrl("pan.example.com"))
+        assertEquals("https://pan.example.com/dav", OpenListConfig.normalizeBaseUrl("pan.example.com/"))
+        assertEquals("http://192.168.1.10:5244/dav", OpenListConfig.normalizeBaseUrl("192.168.1.10:5244"))
+        assertEquals("http://nas:5244/dav", OpenListConfig.normalizeBaseUrl("nas:5244"))
+        assertEquals("http://openlist.lan/dav", OpenListConfig.normalizeBaseUrl("openlist.lan"))
+
+        // 保留公网端口与自定义路径，去掉查询串与多余斜杠
+        assertEquals(
+            "https://pan.example.com:8443/openlist/dav",
+            OpenListConfig.normalizeBaseUrl("https://pan.example.com:8443/openlist/dav/?x=1"),
+        )
+        // IPv6 字面量
+        assertEquals(
+            "http://[2400:3200::1]:5244/dav",
+            OpenListConfig.normalizeBaseUrl("http://[2400:3200::1]:5244"),
+        )
+    }
+
+    @Test
+    fun detectsLocalHostCandidates() {
+        assertTrue(OpenListConfig.isLocalHostCandidate("192.168.1.10:5244"))
+        assertTrue(OpenListConfig.isLocalHostCandidate("10.0.0.5"))
+        assertTrue(OpenListConfig.isLocalHostCandidate("172.20.3.4:5244/dav"))
+        assertTrue(OpenListConfig.isLocalHostCandidate("localhost:5244"))
+        assertTrue(OpenListConfig.isLocalHostCandidate("nas.local"))
+        assertFalse(OpenListConfig.isLocalHostCandidate("pan.example.com"))
+        assertFalse(OpenListConfig.isLocalHostCandidate("pan.example.com:8443/dav"))
+        assertFalse(OpenListConfig.isLocalHostCandidate("8.8.8.8"))
+    }
+
+    @Test
+    fun comparesOriginAndResolvesRedirects() {
+        assertTrue(OpenListConfig.sameOrigin("https://pan.example.com/dav/a", "https://pan.example.com/dav"))
+        assertTrue(OpenListConfig.sameOrigin("http://pan.example.com/dav", "http://pan.example.com:80/dav"))
+        assertFalse(OpenListConfig.sameOrigin("http://pan.example.com/dav", "https://pan.example.com/dav"))
+        assertFalse(OpenListConfig.sameOrigin("https://pan.example.com/dav", "https://evil.example.com/dav"))
+        assertFalse(OpenListConfig.sameOrigin("https://pan.example.com:8443/dav", "https://pan.example.com/dav"))
+
+        assertEquals(
+            "https://pan.example.com/dav/",
+            OpenListConfig.resolveRedirect("https://pan.example.com/dav", "/dav/"),
+        )
+        assertEquals(
+            "https://pan.example.com/openlist/dav/",
+            OpenListConfig.resolveRedirect("https://pan.example.com/dav", "https://pan.example.com/openlist/dav/"),
+        )
     }
 
     @Test

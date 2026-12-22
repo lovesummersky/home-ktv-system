@@ -75,4 +75,18 @@ class LaunchConfigTest {
         assertEquals("android-tv-existing", config.deviceId)
         assertEquals("客厅电视", config.deviceName)
     }
+
+    @Test
+    fun parsesOptionalCompatModeFlag() {
+        assertNull(LaunchConfig.from(null, null, null).compatMode)
+        assertEquals(
+            true,
+            LaunchConfig.from(null, null, null, rawCompatMode = "true").compatMode,
+        )
+        assertEquals(
+            false,
+            LaunchConfig.from(null, null, null, rawCompatMode = "0").compatMode,
+        )
+        assertNull(LaunchConfig.from(null, null, null, rawCompatMode = "maybe").compatMode)
+    }
 }

@@ -18,6 +18,8 @@ class ControllerServerTest {
         val queued = mutableListOf<Pair<String, String>>()
         val controls = mutableListOf<Pair<String, Long?>>()
         val settingsCalls = mutableListOf<List<String>>()
+        val settingsInsecureCalls = mutableListOf<Boolean>()
+        val compatCalls = mutableListOf<Boolean>()
         var volume = 80
         var settingsResult = SettingsUpdateResult(true, "连接成功", 2)
 
@@ -35,6 +37,8 @@ class ControllerServerTest {
             queue = listOf("稻香.mkv", "江南.mp4"),
             currentIndex = 0,
             controllerUrl = "http://192.168.1.20:8686/",
+            compatMode = true,
+            allowInsecureTls = true,
         )
 
         override fun updateSettings(
@@ -42,8 +46,10 @@ class ControllerServerTest {
             username: String,
             password: String,
             rootPath: String,
+            allowInsecureTls: Boolean,
         ): SettingsUpdateResult {
             settingsCalls.add(listOf(baseUrl, username, password, rootPath))
+            settingsInsecureCalls.add(allowInsecureTls)
             return settingsResult
         }
 
@@ -84,6 +90,11 @@ class ControllerServerTest {
         override fun queueRemove(index: Int): Boolean = index == 1
 
         override fun queueClear(): Boolean = true
+
+        override fun setCompatMode(enabled: Boolean): Boolean {
+            compatCalls.add(enabled)
+            return true
+        }
     }
 
     private lateinit var actions: FakeActions
@@ -135,6 +146,8 @@ class ControllerServerTest {
         assertEquals(65_000L, json.getLong("positionMs"))
         assertEquals(2, json.getJSONArray("queue").length())
         assertEquals(80, json.getInt("volume"))
+        assertEquals(true, json.getBoolean("compatMode"))
+        assertEquals(true, json.getBoolean("allowInsecureTls"))
     }
 
     @Test
@@ -201,6 +214,38 @@ class ControllerServerTest {
         assertEquals(true, json.getBoolean("ok"))
         assertEquals("连接成功", json.getString("message"))
         assertEquals(listOf(listOf("192.168.1.10:5244", "admin", "pw", "/音乐/")), actions.settingsCalls)
+        assertEquals(listOf(false), actions.settingsInsecureCalls)
+
+        val (remoteCode, remoteJson) = post(
+            "/api/settings",
+            """{"baseUrl":"https://pan.example.com/dav","username":"u","password":"p","rootPath":"/","allowInsecureTls":true}""",
+        )
+        assertEquals(200, remoteCode)
+        assertEquals(true, remoteJson.getBoolean("ok"))
+        assertEquals(listOf(false, true), actions.settingsInsecureCalls)
+    }
+
+    @Test
+    fun compatEndpointTogglesMode() {
+        val (code, json) = post("/api/compat", """{"enabled":true}""")
+        assertEquals(200, code)
+        assertEquals(true, json.getBoolean("ok"))
+        assertEquals(true, json.getBoolean("enabled"))
+        assertEquals(listOf(true), actions.compatCalls)
+
+        val (_, offJson) = post("/api/compat", """{"enabled":false}""")
+        assertEquals(false, offJson.getBoolean("enabled"))
+        assertEquals(listOf(true, false), actions.compatCalls)
+    }
+
+    @Test
+    fun phonePageExposesCompatAndRemoteTlsControls() {
+        val (_, body) = get("/")
+        assertTrue(body.contains("sInsecure"))
+        assertTrue(body.contains("sCompat"))
+        assertTrue(body.contains("/api/compat"))
+        assertTrue(body.contains("allowInsecureTls"))
+        assertTrue(body.contains("公网"))
     }
 
     @Test

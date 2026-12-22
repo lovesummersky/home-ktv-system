@@ -95,6 +95,22 @@ adb shell am start -W \
 
 默认值由 `LaunchConfig.DEFAULT_ROOM_CONNECT` 控制，需要恢复“启动即连房间”时把它改为 `true` 即可。
 
+## 手机安装与兼容模式
+
+APK 同样可以直接装在手机上（已把 `android.software.leanback` 改为 `required=false`，不强制 TV 设备）。
+
+手机屏幕短边通常只有 360-430dp，横屏电视布局会把首页卡片和二维码裁掉一半，因此新增**兼容模式**：
+
+- 判定：屏幕短边 < 480dp 自动开启；也可用 `--ez compatMode true|false` 强制，或在手机遥控页「网盘设置 → 手机兼容模式」里手动开关（写入 SharedPreferences，重启保留）。
+- 布局：竖排紧凑卡片（HomeKTV 标题 + 状态胶囊 + 白色二维码卡片 + 遥控地址 + 「打开遥控页」按钮 + 提示），外层是可滚动容器，二维码边长按屏幕宽高实时计算（`CompatLayout.qrSizePx`：宽度 62%、高度 34%，限制在 104-216dp），横竖屏都不会溢出。
+- 交互：允许跟随系统旋转（`onConfigurationChanged` 重新计算尺寸与二维码），点击「打开遥控页」直接调起系统浏览器打开遥控地址，长按地址可复制。
+- 播放 HUD 同步收紧字号与内边距，避免小屏文字互相挤压。
+
+```bash
+# 手机上强制关闭兼容模式（按电视横屏布局渲染）
+adb shell am start -W -n com.liuyue.homektv/.MainActivity --ez compatMode false
+```
+
 ## 手机遥控 + OpenList 网盘
 
 本地模式下 TV 端内置一个轻量 HTTP 服务（默认 `8686`，被占用时顺延到 `8692`），首页右侧卡片会展示遥控地址与二维码。手机与电视在同一局域网时，扫码或浏览器打开 `http://<电视IP>:8686/` 即可：
@@ -103,7 +119,7 @@ adb shell am start -W \
 - **浏览网盘**：按目录浏览，文件夹进入、媒体文件播放。
 - **播放队列**：查看队列、点播、移除、清空；当前歌曲播完自动接下一首。
 - **播放控制**：播放 / 暂停 / 上一首 / 下一首 / 停止 / 音量 / 进度（页面每秒轮询 `/api/status`）。
-- **网盘设置**：填写 OpenList WebDAV 地址（如 `http://192.168.1.10:5244/dav`）、用户名、密码、搜索根目录，保存时立即测试连接；配置写入 SharedPreferences，重启后保留。
+- **网盘设置**：填写 OpenList WebDAV 地址、用户名、密码、搜索根目录，保存时立即测试连接；配置写入 SharedPreferences，重启后保留。
 
 实现要点：
 
@@ -111,6 +127,16 @@ adb shell am start -W \
 - 搜索限制：最多 200 条结果、240 个目录、5 层深度、12 秒超时，超出会返回 `truncated=true`。
 - 媒体过滤：常见视频（mkv/mp4/avi/mov/ts/mpg/rmvb 等）与音频（mp3/flac/wav/m4a 等）扩展名。
 - 默认密码以明文存于应用私有 SharedPreferences，仅面向家庭局域网使用。
+
+### 远程（公网）OpenList WebDAV
+
+除了局域网地址，也支持公网域名 / 反代 / 自定义端口的远程 OpenList：
+
+- 地址支持 `https://pan.example.com/dav`、`https://pan.example.com:8443/openlist/dav`、IPv6 字面量等；不写协议时，局域网地址默认 `http://`，公网域名默认 `https://`。
+- 自动跟随 `301/302/303/307/308` 重定向（保留 `PROPFIND` 方法与 `Depth` 头，最多 4 跳）；跨域重定向不再携带 `Authorization`，避免凭据外泄。
+- 超时按公网延迟放宽：连接 10s、读取 25s、整体 45s。
+- 失败原因给出中文可读提示：域名解析失败、连接超时、端口不可达、401/403/404/405、HTTPS 证书校验失败等。
+- 自签名证书或内网反代：在「网盘设置」勾选「忽略 HTTPS 证书校验（自签名证书）」，配置项为 `OpenListConfig.allowInsecureTls`（默认关闭）。
 
 ## 播放规则
 

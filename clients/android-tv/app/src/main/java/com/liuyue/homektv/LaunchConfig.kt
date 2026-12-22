@@ -7,6 +7,7 @@ data class LaunchConfig(
     val deviceId: String?,
     val deviceName: String,
     val roomConnectEnabled: Boolean = DEFAULT_ROOM_CONNECT,
+    val compatMode: Boolean? = null,
 ) {
     companion object {
         // 默认关闭房间连接：打开 APP 直接进入本地主界面。
@@ -23,6 +24,7 @@ data class LaunchConfig(
             rawDeviceId: String? = null,
             rawDeviceName: String? = null,
             rawRoomConnect: String? = null,
+            rawCompatMode: String? = null,
         ): LaunchConfig {
             return LaunchConfig(
                 apiBaseUrl = rawApiBaseUrl.cleanUrl() ?: DEFAULT_API_BASE_URL,
@@ -31,6 +33,7 @@ data class LaunchConfig(
                 deviceId = rawDeviceId.cleanValue(),
                 deviceName = rawDeviceName.cleanValue() ?: DEFAULT_DEVICE_NAME,
                 roomConnectEnabled = parseFlag(rawRoomConnect) ?: DEFAULT_ROOM_CONNECT,
+                compatMode = parseFlag(rawCompatMode),
             )
         }
 

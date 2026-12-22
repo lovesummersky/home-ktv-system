@@ -14,8 +14,8 @@ android {
         applicationId = "com.liuyue.homektv"
         minSdk = 23
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")

@@ -1,7 +1,12 @@
 package com.liuyue.homektv
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -21,6 +26,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.jawnnypoo.physicslayout.Physics
 import com.jawnnypoo.physicslayout.PhysicsConfig
@@ -72,6 +78,12 @@ class MainActivity : Activity() {
     private lateinit var homeSubtitleText: TextView
     private lateinit var homeQrImage: ImageView
     private lateinit var homeUrlText: TextView
+    private lateinit var compactHomeOverlay: ScrollView
+    private lateinit var compactQrImage: ImageView
+    private lateinit var compactStatusText: TextView
+    private lateinit var compactUrlText: TextView
+    private lateinit var compactOpenButton: Button
+    private lateinit var compactHintText: TextView
     private lateinit var libVlc: LibVLC
     private lateinit var mediaPlayer: MediaPlayer
 
@@ -125,6 +137,10 @@ class MainActivity : Activity() {
     private var playbackFromQueue = false
     private var lastError: String? = null
     private var playbackPaused = false
+    private var compatMode = false
+    private var compactQrSizePx = 0
+    private var compactQrRenderedKey: String? = null
+    private var lastOverlayState: TvPairingOverlayState = TvPairingOverlayState.from(roomModeActive = false, snapshot = null)
     private val playQueue = PlayQueue()
     private val playbackErrorRecovery = PlaybackErrorRecovery(
         maxRetriesPerQueueEntry = PLAYBACK_ERROR_RECOVERY_RETRIES,
@@ -139,6 +155,8 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemUi()
 
+        compatMode = resolveCompatMode(launchConfigFromIntent(intent).compatMode)
+        applyOrientationForMode()
         buildLayout()
         setupPlayer()
 
@@ -148,7 +166,21 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        applyLaunchConfig(launchConfigFromIntent(intent))
+        val launchConfig = launchConfigFromIntent(intent)
+        applyLaunchConfig(launchConfig)
+        val desiredCompat = resolveCompatMode(launchConfig.compatMode)
+        if (desiredCompat != compatMode) {
+            applyCompatMode(desiredCompat, persist = false)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // 兼容模式下允许旋转，旋转后重新计算二维码尺寸与 HUD 宽度
+        hideSystemUi()
+        applyCompactSizing()
+        applyResponsiveMaxWidths()
+        renderPairingOverlay(lastOverlayState)
     }
 
     @Suppress("DEPRECATION")
@@ -304,6 +336,7 @@ class MainActivity : Activity() {
 
         buildPairingOverlays(root)
         buildStatusBanner(root)
+        buildCompactHomeOverlay(root)
 
         bottomPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -468,14 +501,46 @@ class MainActivity : Activity() {
         )
 
         root.post {
-            val safePanelWidth = (root.width - dp(28)).coerceAtLeast(dp(280))
-            requesterNameText.maxWidth = minOf(dp(92), (safePanelWidth - dp(108)).coerceAtLeast(dp(72)))
-            audioTrackText.maxWidth = (safePanelWidth - dp(126)).coerceAtLeast(dp(160))
-            nowPlayingText.maxWidth = (safePanelWidth - dp(28)).coerceAtLeast(dp(220))
+            applyResponsiveMaxWidths(root.width)
         }
 
+        applyHudSizing()
         interactionLayer.bringToFront()
         setContentView(root)
+    }
+
+    /** 按当前窗口宽度限制 HUD 文本最大宽度，避免窄屏（手机竖屏）横向溢出。 */
+    private fun applyResponsiveMaxWidths(rootWidth: Int = 0) {
+        if (!::requesterNameText.isInitialized) return
+        val width = if (rootWidth > 0) rootWidth else resources.displayMetrics.widthPixels
+        val safePanelWidth = (width - dp(28)).coerceAtLeast(dp(280))
+        requesterNameText.maxWidth = minOf(dp(92), (safePanelWidth - dp(108)).coerceAtLeast(dp(72)))
+        audioTrackText.maxWidth = (safePanelWidth - dp(126)).coerceAtLeast(dp(160))
+        nowPlayingText.maxWidth = (safePanelWidth - dp(28)).coerceAtLeast(dp(220))
+    }
+
+    /** 兼容模式下把播放 HUD 的排版收紧，避免手机小屏文字过大互相挤压。 */
+    private fun applyHudSizing() {
+        if (!::progressText.isInitialized) return
+        if (compatMode) {
+            bottomPanel.setPadding(dp(10), dp(8), dp(10), dp(8))
+            progressText.textSize = 20f
+            nowPlayingText.textSize = 16f
+            vocalModeText.textSize = 13f
+            audioTrackText.textSize = 13f
+            playbackStateText.textSize = 13f
+            requesterNameText.textSize = 12f
+            nextSampleButton.textSize = 15f
+        } else {
+            bottomPanel.setPadding(dp(14), dp(10), dp(14), dp(11))
+            progressText.textSize = 26f
+            nowPlayingText.textSize = 20f
+            vocalModeText.textSize = 15f
+            audioTrackText.textSize = 15f
+            playbackStateText.textSize = 15f
+            requesterNameText.textSize = 14f
+            nextSampleButton.textSize = 18f
+        }
     }
 
     private fun buildPairingOverlays(root: FrameLayout) {
@@ -689,6 +754,249 @@ class MainActivity : Activity() {
         )
 
         return panel
+    }
+
+    /**
+     * 兼容模式（手机竖屏 / 小屏）首页：竖排紧凑布局 + 可滚动容器，
+     * 二维码边长按屏幕宽高实时计算，避免横屏电视布局在手机上把二维码裁掉一半。
+     */
+    private fun buildCompactHomeOverlay(root: FrameLayout) {
+        compactHomeOverlay = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            visibility = View.GONE
+            setBackgroundColor(Color.argb(118, 5, 7, 13))
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        compactHomeOverlay.addView(
+            content,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        content.addView(
+            TextView(this).apply {
+                text = "HomeKTV"
+                textSize = 20f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                includeFontPadding = false
+                gravity = Gravity.CENTER
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+
+        compactStatusText = TextView(this).apply {
+            text = "本地模式"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(toneColor(TvStatusTone.WARNING))
+            includeFontPadding = false
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            background = statusPillBackground(TvStatusTone.WARNING)
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = dp(240)
+        }
+        content.addView(
+            compactStatusText,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(6)
+            },
+        )
+
+        val qrFrame = FrameLayout(this).apply {
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = roundedBackground(Color.WHITE, dp(12).toFloat())
+        }
+        compactQrImage = ImageView(this).apply {
+            setBackgroundColor(Color.WHITE)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        qrFrame.addView(compactQrImage, FrameLayout.LayoutParams(dp(160), dp(160)))
+        content.addView(
+            qrFrame,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(8)
+            },
+        )
+
+        compactUrlText = TextView(this).apply {
+            text = "遥控服务未启动"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(34, 211, 238))
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, 0)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+            setOnLongClickListener {
+                val url = controllerUrl
+                if (url.isNullOrBlank()) {
+                    false
+                } else {
+                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    clipboard?.setPrimaryClip(ClipData.newPlainText("controllerUrl", url))
+                    setStatus("已复制遥控地址")
+                    true
+                }
+            }
+        }
+        content.addView(
+            compactUrlText,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+
+        compactOpenButton = Button(this).apply {
+            text = "打开遥控页"
+            textSize = 15f
+            isAllCaps = false
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+            setOnClickListener { openControllerPage() }
+        }
+        content.addView(
+            compactOpenButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(8)
+            },
+        )
+
+        compactHintText = TextView(this).apply {
+            text = "手机扫码或用其他设备打开上面的地址 · 搜索网盘点歌"
+            textSize = 11f
+            setTextColor(Color.rgb(148, 163, 184))
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, 0)
+        }
+        content.addView(
+            compactHintText,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+
+        root.addView(
+            compactHomeOverlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+    }
+
+    private fun applyCompactSizing() {
+        if (!::compactQrImage.isInitialized) return
+        val metrics = resources.displayMetrics
+        val sizePx = CompatLayout.qrSizePx(metrics.widthPixels, metrics.heightPixels, metrics.density)
+        if (sizePx == compactQrSizePx) return
+        compactQrSizePx = sizePx
+        val params = compactQrImage.layoutParams
+        params.width = sizePx
+        params.height = sizePx
+        compactQrImage.layoutParams = params
+        compactQrImage.requestLayout()
+        compactQrRenderedKey = null
+    }
+
+    private fun renderCompactQr(payload: String?) {
+        if (!::compactQrImage.isInitialized) return
+        if (payload.isNullOrBlank() || compactQrSizePx <= 0) {
+            compactQrRenderedKey = null
+            compactQrImage.setImageBitmap(null)
+            return
+        }
+        val key = "$payload@$compactQrSizePx"
+        if (key == compactQrRenderedKey) return
+        compactQrRenderedKey = key
+        compactQrImage.setImageBitmap(QrCodeBitmap.create(payload, compactQrSizePx))
+    }
+
+    private fun syncCompactHome(pairingPayload: String?) {
+        if (!::compactHomeOverlay.isInitialized) return
+        val openList = openListConfig
+        val configured = openList.isConfigured
+        val tone = if (configured) TvStatusTone.READY else TvStatusTone.WARNING
+        compactStatusText.text = if (configured) "网盘已挂载 · ${openList.displayHost}" else "本地模式"
+        compactStatusText.setTextColor(toneColor(tone))
+        compactStatusText.background = statusPillBackground(tone)
+
+        val pairing = pairingPayload?.takeIf { it.isNotBlank() }
+        val remoteUrl = controllerUrl
+        val qrPayload = pairing ?: remoteUrl
+        compactUrlText.text = when {
+            pairing != null -> "请扫码点歌"
+            remoteUrl.isNullOrBlank() -> "遥控服务未启动"
+            else -> remoteUrl
+        }
+        compactOpenButton.visibility = if (pairing == null && !remoteUrl.isNullOrBlank()) View.VISIBLE else View.GONE
+        compactHintText.text = if (pairing != null) {
+            "使用手机扫描二维码进入点歌页"
+        } else {
+            "长按地址可复制 · 也可扫码用其他设备打开"
+        }
+        renderCompactQr(qrPayload)
+    }
+
+    private fun openControllerPage() {
+        val url = controllerUrl ?: return
+        val opened = runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }.isSuccess
+        if (!opened) {
+            setStatus("未找到浏览器，请手动访问 $url")
+        }
+    }
+
+    private fun resolveCompatMode(explicit: Boolean?): Boolean {
+        val stored = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+            .getInt(PREF_COMPAT_MODE, COMPAT_MODE_UNSET)
+            .let { if (it == COMPAT_MODE_UNSET) null else it == 1 }
+        val metrics = resources.displayMetrics
+        val density = if (metrics.density <= 0f) 1f else metrics.density
+        val compactScreen = CompatLayout.isCompactScreen(metrics.widthPixels / density, metrics.heightPixels / density)
+        return CompatLayout.resolveCompatMode(explicit, stored, compactScreen)
+    }
+
+    private fun applyOrientationForMode() {
+        requestedOrientation = if (compatMode) {
+            // 手机上跟随系统旋转（竖屏也能正常显示）
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
+    }
+
+    private fun applyCompatMode(enabled: Boolean, persist: Boolean) {
+        compatMode = enabled
+        if (persist) {
+            getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE).edit()
+                .putInt(PREF_COMPAT_MODE, if (enabled) 1 else 0)
+                .apply()
+        }
+        applyOrientationForMode()
+        applyCompactSizing()
+        applyHudSizing()
+        applyResponsiveMaxWidths()
+        renderPairingOverlay(lastOverlayState)
+        updateHomePanel()
     }
 
     private fun buildIdleStatusPill(): LinearLayout {
@@ -928,6 +1236,8 @@ class MainActivity : Activity() {
             renderedHomeQrUrl = url
             homeQrImage.setImageBitmap(QrCodeBitmap.create(url, dp(132)))
         }
+        applyCompactSizing()
+        syncCompactHome(lastOverlayState.qrPayload)
     }
 
     private fun applyOpenListConfig(config: OpenListConfig, client: WebDavClient) {
@@ -938,6 +1248,7 @@ class MainActivity : Activity() {
             .putString(PREF_OPENLIST_USERNAME, config.username)
             .putString(PREF_OPENLIST_PASSWORD, config.password)
             .putString(PREF_OPENLIST_ROOT_PATH, config.rootPath)
+            .putBoolean(PREF_OPENLIST_ALLOW_INSECURE_TLS, config.allowInsecureTls)
             .apply()
         updateHomePanel()
     }
@@ -949,6 +1260,7 @@ class MainActivity : Activity() {
             username = preferences.getString(PREF_OPENLIST_USERNAME, "").orEmpty(),
             password = preferences.getString(PREF_OPENLIST_PASSWORD, "").orEmpty(),
             rootPath = OpenListConfig.normalizeRootPath(preferences.getString(PREF_OPENLIST_ROOT_PATH, "/")),
+            allowInsecureTls = preferences.getBoolean(PREF_OPENLIST_ALLOW_INSECURE_TLS, false),
         )
     }
 
@@ -1063,6 +1375,8 @@ class MainActivity : Activity() {
             currentIndex = -1,
             controllerUrl = controllerUrl.orEmpty(),
             message = "设备繁忙，请重试",
+            compatMode = compatMode,
+            allowInsecureTls = openListConfig.allowInsecureTls,
         )
     }
 
@@ -1084,6 +1398,8 @@ class MainActivity : Activity() {
                     currentIndex = playQueue.currentIndex,
                     controllerUrl = controllerUrl.orEmpty(),
                     message = lastError,
+                    compatMode = compatMode,
+                    allowInsecureTls = openListConfig.allowInsecureTls,
                 )
             }
         }
@@ -1093,15 +1409,17 @@ class MainActivity : Activity() {
             username: String,
             password: String,
             rootPath: String,
+            allowInsecureTls: Boolean,
         ): SettingsUpdateResult {
             val config = OpenListConfig(
                 baseUrl = OpenListConfig.normalizeBaseUrl(baseUrl),
                 username = username.trim(),
                 password = password,
                 rootPath = OpenListConfig.normalizeRootPath(rootPath),
+                allowInsecureTls = allowInsecureTls,
             )
             if (!config.isConfigured) {
-                return SettingsUpdateResult(false, "请填写 OpenList WebDAV 地址，例如 http://192.168.1.10:5244/dav")
+                return SettingsUpdateResult(false, "请填写 OpenList WebDAV 地址，例如 https://pan.example.com/dav")
             }
             val client = WebDavClient(config)
             return try {
@@ -1185,6 +1503,13 @@ class MainActivity : Activity() {
         override fun queueClear(): Boolean {
             return runOnMainSync(fallback = { false }) {
                 playQueue.clear()
+                true
+            }
+        }
+
+        override fun setCompatMode(enabled: Boolean): Boolean {
+            return runOnMainSync(fallback = { false }) {
+                applyCompatMode(enabled, persist = true)
                 true
             }
         }
@@ -2676,10 +3001,12 @@ class MainActivity : Activity() {
     }
 
     private fun renderPairingOverlay(state: TvPairingOverlayState) {
+        lastOverlayState = state
         val showHomeOverlay = state.showIdlePairing || state.showStandaloneHome
         idleBackgroundImage.visibility = if (state.showIdleBackground) View.VISIBLE else View.GONE
         bottomPanel.visibility = if (state.showPlaybackHud) View.VISIBLE else View.GONE
-        idlePairingOverlay.visibility = if (showHomeOverlay) View.VISIBLE else View.GONE
+        idlePairingOverlay.visibility = if (showHomeOverlay && !compatMode) View.VISIBLE else View.GONE
+        compactHomeOverlay.visibility = if (showHomeOverlay && compatMode) View.VISIBLE else View.GONE
         idleQrPanel.visibility = if (state.showIdlePairing) View.VISIBLE else View.GONE
         idleHomePanel.visibility = if (state.showStandaloneHome) View.VISIBLE else View.GONE
         playingQrPanel.visibility = if (state.showPlayingQr) View.VISIBLE else View.GONE
@@ -2690,17 +3017,23 @@ class MainActivity : Activity() {
             playingQrImage.setImageBitmap(null)
             idlePromptText.text = "HomeKTV 正在准备点歌码"
             renderedQrPayload = null
+            if (showHomeOverlay && compatMode) {
+                applyCompactSizing()
+                syncCompactHome(null)
+            }
             return
         }
 
         idlePromptText.text = "HomeKTV 请扫码点歌"
-        if (renderedQrPayload == payload) {
-            return
+        if (renderedQrPayload != payload) {
+            renderedQrPayload = payload
+            idleQrImage.setImageBitmap(QrCodeBitmap.create(payload, dp(276)))
+            playingQrImage.setImageBitmap(QrCodeBitmap.create(payload, dp(96)))
         }
-
-        renderedQrPayload = payload
-        idleQrImage.setImageBitmap(QrCodeBitmap.create(payload, dp(276)))
-        playingQrImage.setImageBitmap(QrCodeBitmap.create(payload, dp(96)))
+        if (showHomeOverlay && compatMode) {
+            applyCompactSizing()
+            syncCompactHome(payload)
+        }
     }
 
     private fun launchConfigFromIntent(intent: Intent): LaunchConfig {
@@ -2714,6 +3047,7 @@ class MainActivity : Activity() {
             rawDeviceId = intent.getStringExtra(EXTRA_DEVICE_ID) ?: data?.getQueryParameter(EXTRA_DEVICE_ID),
             rawDeviceName = intent.getStringExtra(EXTRA_DEVICE_NAME) ?: data?.getQueryParameter(EXTRA_DEVICE_NAME),
             rawRoomConnect = intent.rawExtra(EXTRA_ROOM_CONNECT) ?: data?.getQueryParameter(EXTRA_ROOM_CONNECT),
+            rawCompatMode = intent.rawExtra(EXTRA_COMPAT_MODE) ?: data?.getQueryParameter(EXTRA_COMPAT_MODE),
         )
     }
 
@@ -2900,12 +3234,16 @@ class MainActivity : Activity() {
         private const val EXTRA_DEVICE_ID = "deviceId"
         private const val EXTRA_DEVICE_NAME = "deviceName"
         private const val EXTRA_ROOM_CONNECT = "roomConnect"
+        private const val EXTRA_COMPAT_MODE = "compatMode"
         private const val PREFERENCES_NAME = "homektv-tv"
         private const val PREFERENCE_DEVICE_ID = "device-id"
         private const val PREF_OPENLIST_BASE_URL = "openlist-base-url"
         private const val PREF_OPENLIST_USERNAME = "openlist-username"
         private const val PREF_OPENLIST_PASSWORD = "openlist-password"
         private const val PREF_OPENLIST_ROOT_PATH = "openlist-root-path"
+        private const val PREF_OPENLIST_ALLOW_INSECURE_TLS = "openlist-allow-insecure-tls"
+        private const val PREF_COMPAT_MODE = "compat-mode"
+        private const val COMPAT_MODE_UNSET = -1
         private const val HEARTBEAT_INTERVAL_MS = 10_000L
         private const val SNAPSHOT_POLL_INTERVAL_MS = 5_000L
         private const val MEDIA_REPLACEMENT_SUPPRESSION_MS = 1_200L

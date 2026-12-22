@@ -20,6 +20,8 @@ data class ControllerStatus(
     val currentIndex: Int,
     val controllerUrl: String,
     val message: String? = null,
+    val compatMode: Boolean = false,
+    val allowInsecureTls: Boolean = false,
 )
 
 data class SettingsUpdateResult(
@@ -31,7 +33,13 @@ data class SettingsUpdateResult(
 /** TV 端需要暴露给手机遥控页的能力。 */
 interface ControllerActions {
     fun status(): ControllerStatus
-    fun updateSettings(baseUrl: String, username: String, password: String, rootPath: String): SettingsUpdateResult
+    fun updateSettings(
+        baseUrl: String,
+        username: String,
+        password: String,
+        rootPath: String,
+        allowInsecureTls: Boolean,
+    ): SettingsUpdateResult
     fun search(keyword: String): SearchOutcome
     fun browse(path: String): List<WebDavEntry>
     fun playNow(path: String, name: String): Boolean
@@ -40,6 +48,7 @@ interface ControllerActions {
     fun setVolume(percent: Int): Boolean
     fun queueRemove(index: Int): Boolean
     fun queueClear(): Boolean
+    fun setCompatMode(enabled: Boolean): Boolean
 }
 
 /**
@@ -71,6 +80,7 @@ class ControllerServer(
                 method == Method.POST && uri == "/api/queue/clear" -> json(
                     JSONObject().put("ok", actions.queueClear()),
                 )
+                method == Method.POST && uri == "/api/compat" -> json(compatJson(bodyJson(session)))
                 else -> errorJson(Response.Status.NOT_FOUND, "接口不存在")
             }
         } catch (e: Exception) {
@@ -94,6 +104,8 @@ class ControllerServer(
             put("currentIndex", status.currentIndex)
             put("controllerUrl", status.controllerUrl)
             put("message", status.message ?: JSONObject.NULL)
+            put("compatMode", status.compatMode)
+            put("allowInsecureTls", status.allowInsecureTls)
             put("queue", JSONArray().apply { status.queue.forEach { put(it) } })
         }
     }
@@ -150,11 +162,22 @@ class ControllerServer(
             username = body.optString("username"),
             password = body.optString("password"),
             rootPath = body.optString("rootPath"),
+            allowInsecureTls = body.optBoolean("allowInsecureTls", false),
         )
         return JSONObject().apply {
             put("ok", result.ok)
             put("message", result.message)
             put("entryCount", result.entryCount)
+        }
+    }
+
+    private fun compatJson(body: JSONObject): JSONObject {
+        val enabled = body.optBoolean("enabled", false)
+        val ok = actions.setCompatMode(enabled)
+        return JSONObject().apply {
+            put("ok", ok)
+            put("enabled", enabled)
+            put("message", if (ok) (if (enabled) "已开启兼容模式" else "已关闭兼容模式") else "切换失败")
         }
     }
 
@@ -291,6 +314,9 @@ label{display:block;font-size:12px;color:#94a3b8;margin:14px 0 6px}
 .spinner{display:inline-block;width:12px;height:12px;border:2px solid #334155;border-top-color:#22d3ee;border-radius:50%;animation:spin .8s linear infinite;vertical-align:-2px;margin-right:6px}
 @keyframes spin{to{transform:rotate(360deg)}}
 .empty{padding:26px 0;text-align:center;color:#475569;font-size:13px}
+label.check{display:flex;align-items:center;gap:9px;font-size:13px;color:#cbd5e1;margin:12px 0 0;line-height:1.4}
+label.check input{width:18px;height:18px;flex:0 0 auto;padding:0;accent-color:#22d3ee}
+.hint{font-size:11px;color:#64748b;margin-top:6px;line-height:1.5}
 </style>
 </head>
 <body>
@@ -338,16 +364,22 @@ label{display:block;font-size:12px;color:#94a3b8;margin:14px 0 6px}
 </section>
 
 <section id="pane-settings" class="tabpane hidden">
-  <label>OpenList WebDAV 地址</label>
-  <input id="sBase" placeholder="http://192.168.1.10:5244/dav" autocomplete="off">
+  <label>OpenList WebDAV 地址（支持局域网与公网远程地址）</label>
+  <input id="sBase" placeholder="https://pan.example.com/dav" autocomplete="off">
+  <div class="hint">公网地址填 https://域名:端口/dav；局域网填 http://192.168.x.x:5244/dav</div>
   <label>用户名</label>
   <input id="sUser" autocomplete="off">
   <label>密码</label>
   <input id="sPass" type="password" autocomplete="new-password" placeholder="保存后不会回显">
   <label>搜索根目录</label>
   <input id="sRoot" placeholder="/" autocomplete="off">
+  <label class="check"><input id="sInsecure" type="checkbox"> 忽略 HTTPS 证书校验（自签名证书 / 内网反代）</label>
   <button id="btnSave" class="primary wide">保存并测试连接</button>
   <div id="saveMsg" class="meta"></div>
+  <label>手机兼容模式</label>
+  <label class="check"><input id="sCompat" type="checkbox"> 开启后使用竖排紧凑布局，二维码完整显示</label>
+  <div class="hint">装在手机上时默认自动开启；电视端如遇小屏裁切也可手动打开。</div>
+  <div id="compatMsg" class="meta"></div>
 </section>
 
 <script>
@@ -357,6 +389,7 @@ function getJson(url){return fetch(url).then(function(r){return r.json()})}
 function postJson(url,body){return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}).then(function(r){return r.json()})}
 var lastStatus=null;
 var settingsPrefilled=false;
+var compatPrefilled=false;
 var currentTab='search';
 var browsePath='';
 var searching=false;
@@ -382,7 +415,12 @@ function refreshStatus(){
       el('sBase').value=s.baseUrl;
       el('sUser').value=s.username||'';
       el('sRoot').value=s.rootPath||'/';
+      el('sInsecure').checked=!!s.allowInsecureTls;
       settingsPrefilled=true;
+    }
+    if(!compatPrefilled){
+      el('sCompat').checked=!!s.compatMode;
+      compatPrefilled=true;
     }
   }).catch(function(){
     var c=el('conn');c.textContent='已断开';c.className='pill bad';
@@ -521,7 +559,7 @@ function control(action,value){
 }
 
 function saveSettings(){
-  var payload={baseUrl:el('sBase').value,username:el('sUser').value,password:el('sPass').value,rootPath:el('sRoot').value};
+  var payload={baseUrl:el('sBase').value,username:el('sUser').value,password:el('sPass').value,rootPath:el('sRoot').value,allowInsecureTls:el('sInsecure').checked};
   el('saveMsg').innerHTML='<span class="spinner"></span>正在连接 OpenList…';
   postJson('/api/settings',payload).then(function(r){
     el('saveMsg').textContent=r.message;
@@ -539,6 +577,17 @@ el('btnSearch').onclick=doSearch;
 el('q').addEventListener('keydown',function(e){if(e.key==='Enter'){doSearch()}});
 el('btnClearQueue').onclick=function(){postJson('/api/queue/clear',{}).then(refreshStatus)};
 el('btnSave').onclick=saveSettings;
+el('sCompat').addEventListener('change',function(){
+  var enabled=el('sCompat').checked;
+  el('compatMsg').textContent='正在切换…';
+  postJson('/api/compat',{enabled:enabled}).then(function(r){
+    el('compatMsg').textContent=r.message||'已切换';
+    refreshStatus();
+  }).catch(function(e){
+    el('compatMsg').textContent='切换失败：'+e;
+    el('sCompat').checked=!enabled;
+  });
+});
 el('vol').addEventListener('change',function(){
   var v=parseInt(el('vol').value,10);
   el('volVal').textContent=v;

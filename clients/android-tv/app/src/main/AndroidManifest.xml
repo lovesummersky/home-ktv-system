@@ -8,9 +8,10 @@
     <uses-feature
         android:name="android.hardware.touchscreen"
         android:required="false" />
+    <!-- 兼容手机安装：不再强制要求 Android TV（leanback）硬件特性 -->
     <uses-feature
         android:name="android.software.leanback"
-        android:required="true" />
+        android:required="false" />
 
     <application
         android:allowBackup="true"
@@ -22,6 +23,7 @@
         <activity
             android:name=".MainActivity"
             android:banner="@drawable/app_icon_your_company"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:exported="true"
             android:icon="@mipmap/ic_launcher"
             android:label="@string/app_name"

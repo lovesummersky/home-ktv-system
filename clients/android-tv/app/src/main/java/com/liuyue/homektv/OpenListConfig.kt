@@ -7,14 +7,17 @@ import java.net.URI
 /**
  * OpenList / AList WebDAV 挂载配置。
  *
- * baseUrl 规范化后不带尾斜杠，例如 `http://192.168.1.10:5244/dav`。
+ * baseUrl 规范化后不带尾斜杠，支持局域网与公网远程地址，例如：
+ * `http://192.168.1.10:5244/dav`、`https://pan.example.com/dav`。
  * rootPath 是搜索/浏览的起点，例如 `/` 或 `/音乐/KTV`。
+ * allowInsecureTls 为 true 时忽略 HTTPS 证书校验，用于自签名证书的反向代理。
  */
 data class OpenListConfig(
     val baseUrl: String,
     val username: String,
     val password: String,
     val rootPath: String,
+    val allowInsecureTls: Boolean = false,
 ) {
     val isConfigured: Boolean
         get() = baseUrl.isNotBlank()
@@ -47,18 +50,72 @@ data class OpenListConfig(
         fun normalizeBaseUrl(raw: String?): String {
             val trimmed = raw?.trim().orEmpty()
             if (trimmed.isEmpty()) return ""
-            val withScheme = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
-                trimmed
-            } else {
-                "http://$trimmed"
+            val withScheme = when {
+                trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) -> trimmed
+                // 局域网地址默认 http，公网域名默认 https（远程 OpenList 基本都是反代 HTTPS）
+                isLocalHostCandidate(trimmed) -> "http://$trimmed"
+                else -> "https://$trimmed"
             }
             val uri = runCatching { URI(withScheme) }.getOrNull() ?: return withScheme.trimEnd('/')
-            val scheme = uri.scheme?.lowercase() ?: "http"
+            val scheme = uri.scheme?.lowercase() ?: return withScheme.trimEnd('/')
             val host = uri.host?.lowercase() ?: return withScheme.trimEnd('/')
             val port = if (uri.port > 0) ":${uri.port}" else ""
             val rawPath = uri.rawPath.orEmpty().trimEnd('/')
             val path = if (rawPath.isEmpty()) "/dav" else rawPath
             return "$scheme://$host$port$path"
+        }
+
+        /** 判断未带协议的地址是否指向局域网/本机。 */
+        fun isLocalHostCandidate(raw: String): Boolean {
+            val authority = raw.trim()
+                .substringBefore('/')
+                .substringAfterLast('@')
+            val host = if (authority.startsWith("[")) {
+                authority.substringAfter('[').substringBefore(']')
+            } else {
+                authority.substringBefore(':')
+            }.lowercase()
+            if (host.isEmpty()) return false
+            if (host == "localhost" || host == "::1" || host == "0.0.0.0") return true
+            if (host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".home")) return true
+            if (!host.contains('.') && !host.contains(':')) return true
+            val parts = host.split('.')
+            if (parts.size == 4 && parts.all { it.toIntOrNull() != null }) {
+                val first = parts[0].toInt()
+                val second = parts[1].toInt()
+                return first == 10 ||
+                    first == 127 ||
+                    (first == 192 && second == 168) ||
+                    (first == 172 && second in 16..31) ||
+                    (first == 169 && second == 254)
+            }
+            return false
+        }
+
+        /** 同源判断：协议、主机、端口都一致才继续携带 Authorization，避免重定向泄漏凭据。 */
+        fun sameOrigin(first: String, second: String): Boolean {
+            val a = runCatching { URI(first) }.getOrNull() ?: return false
+            val b = runCatching { URI(second) }.getOrNull() ?: return false
+            val schemeA = a.scheme?.lowercase() ?: return false
+            val schemeB = b.scheme?.lowercase() ?: return false
+            val hostA = a.host?.lowercase() ?: return false
+            val hostB = b.host?.lowercase() ?: return false
+            return schemeA == schemeB && hostA == hostB && effectivePort(a) == effectivePort(b)
+        }
+
+        /** 把 301/302/307/308 的 Location 解析成绝对地址（支持相对路径）。 */
+        fun resolveRedirect(currentUrl: String, location: String): String {
+            val base = runCatching { URI(currentUrl) }.getOrNull() ?: return location.trim()
+            return runCatching { base.resolve(location.trim()).toString() }.getOrDefault(location.trim())
+        }
+
+        private fun effectivePort(uri: URI): Int {
+            if (uri.port > 0) return uri.port
+            return when (uri.scheme?.lowercase()) {
+                "https" -> 443
+                "http" -> 80
+                else -> -1
+            }
         }
 
         fun normalizeRootPath(raw: String?): String {

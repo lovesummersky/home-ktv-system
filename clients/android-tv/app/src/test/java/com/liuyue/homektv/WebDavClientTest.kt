@@ -211,4 +211,89 @@ class WebDavClientTest {
             assertTrue(outcome.truncated)
         }
     }
+
+    @Test
+    fun followsRedirectWithoutLosingPropfindMethod() {
+        val paths = Collections.synchronizedList(mutableListOf<String>())
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        val xml = """<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">
+            <d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+            <d:response><d:href>/dav/%E7%A8%BB%E9%A6%99.mkv</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>1024</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+        </d:multistatus>"""
+        server.createContext("/dav/") { exchange ->
+            paths.add("${exchange.requestMethod} ${exchange.requestURI.rawPath}")
+            exchange.requestBody.readBytes()
+            exchange.responseHeaders.add("Location", "/dav")
+            exchange.sendResponseHeaders(301, -1)
+            exchange.close()
+        }
+        server.createContext("/dav") { exchange ->
+            paths.add("${exchange.requestMethod} ${exchange.requestURI.rawPath}")
+            exchange.requestBody.readBytes()
+            val bytes = xml.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/xml; charset=utf-8")
+            exchange.sendResponseHeaders(207, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val client = WebDavClient(OpenListConfig("http://127.0.0.1:$port/dav", "", "", "/"))
+            val entries = client.list("/")
+            assertEquals(listOf("稻香.mkv"), entries.map { it.name })
+            assertEquals(listOf("PROPFIND /dav/", "PROPFIND /dav"), paths.toList())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun mapsNetworkErrorsToReadableMessages() {
+        assertTrue(WebDavClient.friendlyHttpMessage(401, "Unauthorized").contains("401"))
+        assertTrue(WebDavClient.friendlyHttpMessage(401, "Unauthorized").contains("用户名"))
+        assertTrue(WebDavClient.friendlyHttpMessage(404, "Not Found").contains("404"))
+        assertTrue(WebDavClient.friendlyHttpMessage(405, "Method Not Allowed").contains("PROPFIND"))
+        assertTrue(
+            WebDavClient.friendlyError(
+                java.net.UnknownHostException("pan.example.com"),
+                "https://pan.example.com/dav",
+            ).contains("域名"),
+        )
+        assertTrue(
+            WebDavClient.friendlyError(
+                java.net.SocketTimeoutException("timeout"),
+                "https://pan.example.com/dav",
+            ).contains("超时"),
+        )
+        assertTrue(
+            WebDavClient.friendlyError(
+                java.net.ConnectException("refused"),
+                "http://192.168.1.10:5244/dav",
+            ).contains("无法连接"),
+        )
+        assertTrue(
+            WebDavClient.friendlyError(
+                javax.net.ssl.SSLHandshakeException("bad cert"),
+                "https://pan.example.com/dav",
+            ).contains("证书"),
+        )
+    }
+
+    @Test
+    fun reportsUnreachableServerWithFriendlyMessage() {
+        val closedPort = java.net.ServerSocket(0).use { it.localPort }
+        val client = WebDavClient(OpenListConfig("http://127.0.0.1:$closedPort/dav", "", "", "/"))
+        val outcome = client.search("稻香")
+        assertTrue(outcome.items.isEmpty())
+        assertNotNull(outcome.error)
+        assertTrue(outcome.error!!, outcome.error!!.contains("无法连接") || outcome.error!!.contains("连接"))
+    }
+
+    @Test
+    fun buildsClientForInsecureTlsConfig() {
+        val config = OpenListConfig("https://pan.example.com/dav", "u", "p", "/", allowInsecureTls = true)
+        assertTrue(config.allowInsecureTls)
+        // 构造过程会初始化 trust-all SSLContext，确保不会抛异常
+        WebDavClient(config)
+    }
 }
