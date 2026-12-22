@@ -35,6 +35,11 @@ import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
     private lateinit var videoLayout: VLCVideoLayout
@@ -57,11 +62,16 @@ class MainActivity : Activity() {
     private lateinit var requesterRow: LinearLayout
     private lateinit var requesterAvatarText: TextView
     private lateinit var requesterNameText: TextView
+    private lateinit var nowPlayingText: TextView
     private lateinit var progressText: TextView
     private lateinit var vocalModeText: TextView
     private lateinit var audioTrackText: TextView
     private lateinit var playbackStateText: TextView
     private lateinit var nextSampleButton: Button
+    private lateinit var homeTitleText: TextView
+    private lateinit var homeSubtitleText: TextView
+    private lateinit var homeQrImage: ImageView
+    private lateinit var homeUrlText: TextView
     private lateinit var libVlc: LibVLC
     private lateinit var mediaPlayer: MediaPlayer
 
@@ -105,7 +115,17 @@ class MainActivity : Activity() {
     private var desiredVolumePercent = DEFAULT_ROOM_VOLUME_PERCENT
     private var renderedQrPayload: String? = null
     private var renderedNoticeMessage: String? = null
+    private var renderedHomeQrUrl: String? = null
     private var suppressReplacementTerminalEvents = false
+    private var controllerServer: ControllerServer? = null
+    private var controllerUrl: String? = null
+    private var openListConfig: OpenListConfig = OpenListConfig.EMPTY
+    private var webDavClient: WebDavClient? = null
+    private var currentTitle: String? = null
+    private var playbackFromQueue = false
+    private var lastError: String? = null
+    private var playbackPaused = false
+    private val playQueue = PlayQueue()
     private val playbackErrorRecovery = PlaybackErrorRecovery(
         maxRetriesPerQueueEntry = PLAYBACK_ERROR_RECOVERY_RETRIES,
         rewindMs = PLAYBACK_ERROR_RECOVERY_REWIND_MS,
@@ -159,6 +179,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         stopRoomRuntime()
+        stopControllerServer()
         progressHandler.removeCallbacks(progressTicker)
         statusHandler.removeCallbacksAndMessages(null)
         interactionHandler.removeCallbacksAndMessages(null)
@@ -196,6 +217,8 @@ class MainActivity : Activity() {
             KeyEvent.KEYCODE_BUTTON_R1 -> {
                 if (roomModeActive) {
                     requestVocalSwitch()
+                } else if (playbackFromQueue) {
+                    playQueueStep { playQueue.next() }
                 } else if (currentMediaUrl != null) {
                     playNextDemoSample()
                 }
@@ -351,6 +374,23 @@ class MainActivity : Activity() {
             },
         )
 
+        nowPlayingText = TextView(this).apply {
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(248, 250, 252))
+            includeFontPadding = false
+            maxWidth = dp(560)
+            ellipsize = TextUtils.TruncateAt.END
+            setSingleLine(true)
+            visibility = View.GONE
+        }
+        bottomPanel.addView(
+            nowPlayingText,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(2)
+            },
+        )
+
         progressText = TextView(this).apply {
             textSize = 26f
             typeface = Typeface.DEFAULT_BOLD
@@ -431,6 +471,7 @@ class MainActivity : Activity() {
             val safePanelWidth = (root.width - dp(28)).coerceAtLeast(dp(280))
             requesterNameText.maxWidth = minOf(dp(92), (safePanelWidth - dp(108)).coerceAtLeast(dp(72)))
             audioTrackText.maxWidth = (safePanelWidth - dp(126)).coerceAtLeast(dp(160))
+            nowPlayingText.maxWidth = (safePanelWidth - dp(28)).coerceAtLeast(dp(220))
         }
 
         interactionLayer.bringToFront()
@@ -547,7 +588,7 @@ class MainActivity : Activity() {
     private fun buildStandaloneHomePanel(): LinearLayout {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(28), dp(26), dp(28), dp(26))
+            setPadding(dp(24), dp(18), dp(24), dp(18))
             background = panelBackground(
                 color = Color.argb(198, 9, 14, 24),
                 radius = dp(12).toFloat(),
@@ -558,37 +599,41 @@ class MainActivity : Activity() {
         panel.addView(
             TextView(this).apply {
                 text = "本地模式"
-                textSize = 14f
+                textSize = 13f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(toneColor(TvStatusTone.WARNING))
                 includeFontPadding = false
-                setPadding(dp(12), dp(6), dp(12), dp(6))
+                setPadding(dp(12), dp(5), dp(12), dp(5))
                 background = statusPillBackground(TvStatusTone.WARNING)
             },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
         )
 
+        homeTitleText = TextView(this).apply {
+            text = "系统已就绪"
+            textSize = 27f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            includeFontPadding = false
+            setPadding(0, dp(10), 0, 0)
+        }
         panel.addView(
-            TextView(this).apply {
-                text = "系统已就绪"
-                textSize = 30f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.WHITE)
-                includeFontPadding = false
-                setPadding(0, dp(16), 0, 0)
-            },
+            homeTitleText,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
         )
 
+        homeSubtitleText = TextView(this).apply {
+            text = "手机扫码配置 OpenList 网盘"
+            textSize = 14f
+            setTextColor(Color.rgb(148, 163, 184))
+            includeFontPadding = false
+            setPadding(0, dp(4), 0, 0)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
         panel.addView(
-            TextView(this).apply {
-                text = "房间连接已关闭，无需扫码，打开即用"
-                textSize = 15f
-                setTextColor(Color.rgb(148, 163, 184))
-                includeFontPadding = false
-                setPadding(0, dp(8), 0, 0)
-            },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+            homeSubtitleText,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
         )
 
         panel.addView(
@@ -596,69 +641,52 @@ class MainActivity : Activity() {
                 setBackgroundColor(Color.argb(46, 148, 163, 184))
             },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
-                topMargin = dp(20)
-                bottomMargin = dp(18)
+                topMargin = dp(12)
+                bottomMargin = dp(12)
             },
+        )
+
+        val qrFrame = FrameLayout(this).apply {
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            background = roundedBackground(Color.WHITE, dp(10).toFloat())
+        }
+        homeQrImage = ImageView(this).apply {
+            setBackgroundColor(Color.WHITE)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        qrFrame.addView(homeQrImage, FrameLayout.LayoutParams(dp(132), dp(132)))
+        panel.addView(
+            qrFrame,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            },
+        )
+
+        homeUrlText = TextView(this).apply {
+            text = "遥控服务未启动"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(34, 211, 238))
+            includeFontPadding = false
+            setPadding(0, dp(10), 0, 0)
+            gravity = Gravity.CENTER
+        }
+        panel.addView(
+            homeUrlText,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
         )
 
         panel.addView(
             TextView(this).apply {
-                text = "遥控器操作"
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
+                text = "手机扫码打开遥控页 · 搜索网盘点歌"
+                textSize = 12f
                 setTextColor(Color.rgb(100, 116, 139))
                 includeFontPadding = false
-                letterSpacing = 0.08f
+                setPadding(0, dp(4), 0, 0)
+                gravity = Gravity.CENTER
             },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
         )
-
-        val hints = listOf(
-            "确认键" to "播放 / 暂停",
-            "左右键" to "快退 / 快进 10 秒",
-            "上下键" to "切换原唱 / 伴唱",
-            "返回键" to "停止播放并回到首页",
-        )
-        hints.forEachIndexed { index, (key, action) ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            row.addView(
-                TextView(this).apply {
-                    text = key
-                    textSize = 14f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Color.rgb(226, 232, 240))
-                    includeFontPadding = false
-                    gravity = Gravity.CENTER
-                    setPadding(dp(10), dp(5), dp(10), dp(5))
-                    background = panelBackground(
-                        color = Color.rgb(30, 41, 59),
-                        radius = dp(6).toFloat(),
-                        strokeColor = Color.argb(84, 148, 163, 184),
-                    )
-                },
-                LinearLayout.LayoutParams(dp(84), LinearLayout.LayoutParams.WRAP_CONTENT),
-            )
-            row.addView(
-                TextView(this).apply {
-                    text = action
-                    textSize = 15f
-                    setTextColor(Color.rgb(203, 213, 225))
-                    includeFontPadding = false
-                },
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    leftMargin = dp(14)
-                },
-            )
-            panel.addView(
-                row,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = if (index == 0) dp(12) else dp(10)
-                },
-            )
-        }
 
         return panel
     }
@@ -832,6 +860,11 @@ class MainActivity : Activity() {
         progressText.text = "00:00 / --:--"
         renderRequester(null)
         refreshAudioTrackText()
+
+        openListConfig = loadOpenListConfig()
+        webDavClient = if (openListConfig.isConfigured) WebDavClient(openListConfig) else null
+        startControllerServer()
+        updateHomePanel()
     }
 
     private fun returnToStandaloneHome() {
@@ -839,9 +872,14 @@ class MainActivity : Activity() {
             mediaPlayer.stop()
         }
         currentMediaUrl = null
+        currentTitle = null
+        playbackPaused = false
+        playbackFromQueue = false
         activeTarget = null
         selectedTrackKey = null
         renderedNoticeMessage = null
+        nowPlayingText.text = ""
+        nowPlayingText.visibility = View.GONE
         progressText.text = "00:00 / --:--"
         renderRequester(null)
         renderPairingOverlay(
@@ -849,10 +887,315 @@ class MainActivity : Activity() {
         )
         setStatus("本地模式")
         refreshAudioTrackText()
+        updateHomePanel()
     }
+
+    // region 手机遥控 + OpenList 网盘
+
+    private fun startControllerServer() {
+        if (controllerServer != null) return
+        val server = ControllerServer.startOnAvailablePort(controllerActions)
+        if (server == null) {
+            setStatus("遥控服务启动失败")
+            return
+        }
+        controllerServer = server
+        val ip = localIpv4Address() ?: "127.0.0.1"
+        controllerUrl = "http://$ip:${server.listeningPort}/"
+        updateHomePanel()
+    }
+
+    private fun stopControllerServer() {
+        runCatching { controllerServer?.stop() }
+        controllerServer = null
+    }
+
+    private fun updateHomePanel() {
+        if (!::homeTitleText.isInitialized) return
+        val openList = openListConfig
+        homeTitleText.text = if (openList.isConfigured) "网盘已挂载" else "系统已就绪"
+        homeSubtitleText.text = if (openList.isConfigured) {
+            "已连接 ${openList.displayHost} · 手机扫码搜索点歌"
+        } else {
+            "手机扫码配置 OpenList 网盘"
+        }
+        val url = controllerUrl
+        homeUrlText.text = url ?: "遥控服务未启动"
+        if (url.isNullOrBlank()) {
+            renderedHomeQrUrl = null
+            homeQrImage.setImageBitmap(null)
+        } else if (renderedHomeQrUrl != url) {
+            renderedHomeQrUrl = url
+            homeQrImage.setImageBitmap(QrCodeBitmap.create(url, dp(132)))
+        }
+    }
+
+    private fun applyOpenListConfig(config: OpenListConfig, client: WebDavClient) {
+        openListConfig = config
+        webDavClient = client
+        getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE).edit()
+            .putString(PREF_OPENLIST_BASE_URL, config.baseUrl)
+            .putString(PREF_OPENLIST_USERNAME, config.username)
+            .putString(PREF_OPENLIST_PASSWORD, config.password)
+            .putString(PREF_OPENLIST_ROOT_PATH, config.rootPath)
+            .apply()
+        updateHomePanel()
+    }
+
+    private fun loadOpenListConfig(): OpenListConfig {
+        val preferences = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+        return OpenListConfig(
+            baseUrl = OpenListConfig.normalizeBaseUrl(preferences.getString(PREF_OPENLIST_BASE_URL, null)),
+            username = preferences.getString(PREF_OPENLIST_USERNAME, "").orEmpty(),
+            password = preferences.getString(PREF_OPENLIST_PASSWORD, "").orEmpty(),
+            rootPath = OpenListConfig.normalizeRootPath(preferences.getString(PREF_OPENLIST_ROOT_PATH, "/")),
+        )
+    }
+
+    private fun playQueueItem(item: QueueItem) {
+        val openList = openListConfig
+        if (!openList.isConfigured) {
+            lastError = "尚未配置 OpenList 网盘"
+            setStatus("尚未配置网盘")
+            return
+        }
+        val auth = if (openList.username.isBlank() && openList.password.isBlank()) {
+            null
+        } else {
+            openList.username to openList.password
+        }
+        playUrl(
+            url = openList.streamUrl(item.path),
+            title = item.name,
+            httpAuth = auth,
+            fromQueue = true,
+        )
+    }
+
+    private fun playQueueStep(step: () -> QueueItem?): Boolean {
+        val item = step() ?: return false
+        playQueueItem(item)
+        return true
+    }
+
+    private fun pausePlayback(): Boolean {
+        if (!::mediaPlayer.isInitialized || !mediaPlayer.isPlaying) return false
+        mediaPlayer.pause()
+        setStatus("已暂停")
+        return true
+    }
+
+    private fun resumePlayback(): Boolean {
+        if (!::mediaPlayer.isInitialized || currentMediaUrl == null) return false
+        mediaPlayer.play()
+        setStatus("正在播放")
+        return true
+    }
+
+    private fun seekToMs(positionMs: Long): Boolean {
+        if (!::mediaPlayer.isInitialized || currentMediaUrl == null) return false
+        val length = mediaPlayer.length
+        val target = positionMs.coerceAtLeast(0L).let { if (length > 0) it.coerceAtMost(length) else it }
+        mediaPlayer.setTime(target, true)
+        updateProgress()
+        return true
+    }
+
+    private fun stopPlaybackAndReturnHome(): Boolean {
+        if (roomModeActive) return false
+        returnToStandaloneHome()
+        return true
+    }
+
+    private fun titleFromUrl(url: String): String {
+        return runCatching { Uri.parse(url).lastPathSegment }.getOrNull().orEmpty()
+    }
+
+    private fun <T> runOnMainSync(fallback: () -> T, timeoutMs: Long = 2000L, block: () -> T): T {
+        if (Looper.myLooper() == Looper.getMainLooper()) return block()
+        var result: T? = null
+        val latch = CountDownLatch(1)
+        roomHandler.post {
+            try {
+                result = block()
+            } finally {
+                latch.countDown()
+            }
+        }
+        val completed = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        @Suppress("UNCHECKED_CAST")
+        return if (completed && result != null) result as T else fallback()
+    }
+
+    private fun localIpv4Address(): String? {
+        val candidates = mutableListOf<Pair<String, String>>()
+        runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+            for (networkInterface in Collections.list(interfaces)) {
+                if (!networkInterface.isUp || networkInterface.isLoopback) continue
+                for (address in Collections.list(networkInterface.inetAddresses)) {
+                    if (address is Inet4Address && !address.isLoopbackAddress && address.isSiteLocalAddress) {
+                        val host = address.hostAddress ?: continue
+                        candidates.add(networkInterface.name.orEmpty() to host)
+                    }
+                }
+            }
+        }
+        val preferred = candidates.firstOrNull { (name, _) ->
+            name.startsWith("wlan") || name.startsWith("eth") || name.startsWith("en")
+        } ?: candidates.firstOrNull()
+        return preferred?.second
+    }
+
+    private fun emptyControllerStatus(): ControllerStatus {
+        return ControllerStatus(
+            configured = openListConfig.isConfigured,
+            baseUrl = openListConfig.baseUrl,
+            rootPath = openListConfig.rootPath,
+            username = openListConfig.username,
+            title = currentTitle,
+            playing = false,
+            paused = false,
+            positionMs = 0L,
+            lengthMs = 0L,
+            volume = desiredVolumePercent,
+            queue = emptyList(),
+            currentIndex = -1,
+            controllerUrl = controllerUrl.orEmpty(),
+            message = "设备繁忙，请重试",
+        )
+    }
+
+    private val controllerActions = object : ControllerActions {
+        override fun status(): ControllerStatus {
+            return runOnMainSync(fallback = { emptyControllerStatus() }) {
+                ControllerStatus(
+                    configured = openListConfig.isConfigured,
+                    baseUrl = openListConfig.baseUrl,
+                    rootPath = openListConfig.rootPath,
+                    username = openListConfig.username,
+                    title = currentTitle,
+                    playing = ::mediaPlayer.isInitialized && mediaPlayer.isPlaying,
+                    paused = playbackPaused,
+                    positionMs = currentPlaybackPositionMs(),
+                    lengthMs = if (::mediaPlayer.isInitialized) mediaPlayer.length.coerceAtLeast(0L) else 0L,
+                    volume = desiredVolumePercent,
+                    queue = playQueue.snapshot().map { it.name },
+                    currentIndex = playQueue.currentIndex,
+                    controllerUrl = controllerUrl.orEmpty(),
+                    message = lastError,
+                )
+            }
+        }
+
+        override fun updateSettings(
+            baseUrl: String,
+            username: String,
+            password: String,
+            rootPath: String,
+        ): SettingsUpdateResult {
+            val config = OpenListConfig(
+                baseUrl = OpenListConfig.normalizeBaseUrl(baseUrl),
+                username = username.trim(),
+                password = password,
+                rootPath = OpenListConfig.normalizeRootPath(rootPath),
+            )
+            if (!config.isConfigured) {
+                return SettingsUpdateResult(false, "请填写 OpenList WebDAV 地址，例如 http://192.168.1.10:5244/dav")
+            }
+            val client = WebDavClient(config)
+            return try {
+                val entries = client.testConnection()
+                runOnMainSync(fallback = { Unit }) { applyOpenListConfig(config, client) }
+                SettingsUpdateResult(true, "连接成功，根目录共 ${entries.size} 项", entries.size)
+            } catch (e: Exception) {
+                SettingsUpdateResult(false, "连接失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+
+        override fun search(keyword: String): SearchOutcome {
+            val config = openListConfig
+            val client = webDavClient
+            if (!config.isConfigured || client == null) {
+                return SearchOutcome(emptyList(), 0, false, 0L, "尚未配置 OpenList 网盘")
+            }
+            return client.search(keyword, rootPath = config.rootPath)
+        }
+
+        override fun browse(path: String): List<WebDavEntry> {
+            val client = webDavClient ?: throw IllegalStateException("尚未配置 OpenList 网盘")
+            return client.list(if (path.isBlank()) openListConfig.rootPath else path)
+        }
+
+        override fun playNow(path: String, name: String): Boolean {
+            return runOnMainSync(fallback = { false }) {
+                val item = QueueItem(path, name.ifBlank { path.substringAfterLast('/') })
+                playQueueItem(playQueue.playNow(item))
+                true
+            }
+        }
+
+        override fun enqueue(path: String, name: String): Boolean {
+            return runOnMainSync(fallback = { false }) {
+                val item = QueueItem(path, name.ifBlank { path.substringAfterLast('/') })
+                if (currentMediaUrl == null) {
+                    playQueueItem(playQueue.playNow(item))
+                } else {
+                    playQueue.enqueue(item)
+                }
+                true
+            }
+        }
+
+        override fun control(action: String, value: Long?): Boolean {
+            return runOnMainSync(fallback = { false }) {
+                when (action) {
+                    "play" -> resumePlayback()
+                    "pause" -> pausePlayback()
+                    "toggle" -> if (currentMediaUrl == null) false else { togglePlayback(); true }
+                    "stop" -> stopPlaybackAndReturnHome()
+                    "next" -> playQueueStep { playQueue.next() }
+                    "prev" -> playQueueStep { playQueue.previous() }
+                    "select" -> {
+                        val item = value?.toInt()?.let { playQueue.select(it) }
+                        if (item != null) {
+                            playQueueItem(item)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "seek" -> value?.let { seekToMs(it) } ?: false
+                    else -> false
+                }
+            }
+        }
+
+        override fun setVolume(percent: Int): Boolean {
+            return runOnMainSync(fallback = { false }) {
+                applyPlayerVolume(percent.coerceIn(0, 100))
+                true
+            }
+        }
+
+        override fun queueRemove(index: Int): Boolean {
+            return runOnMainSync(fallback = { false }) { playQueue.removeAt(index) }
+        }
+
+        override fun queueClear(): Boolean {
+            return runOnMainSync(fallback = { false }) {
+                playQueue.clear()
+                true
+            }
+        }
+    }
+
+    // endregion
 
     private fun startRoomMode(config: LaunchConfig) {
         stopRoomRuntime(closeSocketOnly = true)
+        stopControllerServer()
+        controllerUrl = null
         roomModeActive = true
         clearRoomInteractions()
         activeTarget = null
@@ -1041,10 +1384,24 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun playUrl(url: String, sample: DemoMediaSample? = null, target: PlaybackTarget? = null) {
+    private fun playUrl(
+        url: String,
+        sample: DemoMediaSample? = null,
+        target: PlaybackTarget? = null,
+        title: String? = null,
+        httpAuth: Pair<String, String>? = null,
+        fromQueue: Boolean = false,
+    ) {
         currentMediaUrl = url
         if (!roomModeActive) {
+            playbackFromQueue = fromQueue
             renderPairingOverlay(TvPairingOverlayState.from(roomModeActive = false, snapshot = null))
+            val displayTitle = title?.takeIf { it.isNotBlank() }
+                ?: sample?.title?.takeIf { it.isNotBlank() }
+                ?: titleFromUrl(url)
+            currentTitle = displayTitle.takeIf { it.isNotBlank() }
+            nowPlayingText.text = displayTitle
+            nowPlayingText.visibility = if (displayTitle.isBlank()) View.GONE else View.VISIBLE
         }
         renderRequester(target?.currentQueueEntryPreview?.requestedByName)
         setStatus("正在打开媒体")
@@ -1062,6 +1419,10 @@ class MainActivity : Activity() {
         media.setHWDecoderEnabled(true, false)
         media.addOption(":file-caching=1200")
         media.addOption(":network-caching=1200")
+        if (httpAuth != null) {
+            media.addOption(":http-user=${httpAuth.first}")
+            media.addOption(":http-pwd=${httpAuth.second}")
+        }
         mediaPlayer.setMedia(media)
         media.release()
         mediaPlayer.setVideoScale(VideoSurfacePolicy.defaultScaleType)
@@ -1203,6 +1564,10 @@ class MainActivity : Activity() {
             MediaPlayer.Event.Opening -> setStatus("正在打开媒体")
             MediaPlayer.Event.Buffering -> setStatus("缓冲中 ${event.buffering.toInt()}%")
             MediaPlayer.Event.Playing -> {
+                playbackPaused = false
+                if (!roomModeActive) {
+                    lastError = null
+                }
                 applyPendingTrackSelection()
                 val target = activeTarget
                 setStatus(if (target != null) "正在播放 · ${target.vocalMode.displayVocalMode()}" else "正在播放")
@@ -1218,8 +1583,12 @@ class MainActivity : Activity() {
                 }
             }
 
-            MediaPlayer.Event.Paused -> setStatus("已暂停")
+            MediaPlayer.Event.Paused -> {
+                playbackPaused = true
+                setStatus("已暂停")
+            }
             MediaPlayer.Event.Stopped -> {
+                playbackPaused = false
                 if (!roomModeActive || activeTarget == null) {
                     setStatus("已停止")
                 }
@@ -1229,6 +1598,7 @@ class MainActivity : Activity() {
                 if (consumeSuppressedReplacementTerminalEvent("ended")) {
                     return
                 }
+                playbackPaused = false
                 setStatus("播放结束")
                 updateProgress()
                 activeTarget?.let { target ->
@@ -1241,6 +1611,11 @@ class MainActivity : Activity() {
                 }
                 if (roomModeActive) {
                     roomHandler.postDelayed({ fetchRoomSnapshot() }, 500)
+                } else if (playbackFromQueue) {
+                    val next = playQueue.next()
+                    if (next != null) {
+                        playQueueItem(next)
+                    }
                 }
             }
 
@@ -1248,10 +1623,14 @@ class MainActivity : Activity() {
                 if (consumeSuppressedReplacementTerminalEvent("failed")) {
                     return
                 }
+                playbackPaused = false
                 if (recoverFromPlaybackError()) {
                     return
                 }
                 setStatus("播放失败")
+                if (!roomModeActive) {
+                    lastError = "播放失败：${currentTitle.orEmpty()}"
+                }
                 activeTarget?.let { target ->
                     sendTelemetryOnce(
                         target = target,
@@ -1485,20 +1864,21 @@ class MainActivity : Activity() {
     }
 
     private fun logCurrentPlaybackUrl(url: String, sample: DemoMediaSample?, target: PlaybackTarget?) {
+        val safeUrl = OpenListConfig.maskCredentials(url)
         when {
             target != null -> Log.i(
                 TAG,
                 "Playing room target: ${target.currentQueueEntryPreview.songTitle} - " +
-                    "${target.currentQueueEntryPreview.artistName}; queue=${target.queueEntryId}; source=${target.sourceType}; asset=${target.assetId}; url=$url",
+                    "${target.currentQueueEntryPreview.artistName}; queue=${target.queueEntryId}; source=${target.sourceType}; asset=${target.assetId}; url=$safeUrl",
             )
 
             sample != null -> Log.i(
                 TAG,
                 "Playing demo sample ${currentSampleIndex + 1}/${DemoSamplePlaylist.samples.size}: " +
-                    "${sample.title} - ${sample.artist}; asset=${sample.indexedAssetId}; url=$url",
+                    "${sample.title} - ${sample.artist}; asset=${sample.indexedAssetId}; url=$safeUrl",
             )
 
-            else -> Log.i(TAG, "Playing external mediaUrl=$url")
+            else -> Log.i(TAG, "Playing external mediaUrl=$safeUrl")
         }
     }
 
@@ -2522,6 +2902,10 @@ class MainActivity : Activity() {
         private const val EXTRA_ROOM_CONNECT = "roomConnect"
         private const val PREFERENCES_NAME = "homektv-tv"
         private const val PREFERENCE_DEVICE_ID = "device-id"
+        private const val PREF_OPENLIST_BASE_URL = "openlist-base-url"
+        private const val PREF_OPENLIST_USERNAME = "openlist-username"
+        private const val PREF_OPENLIST_PASSWORD = "openlist-password"
+        private const val PREF_OPENLIST_ROOT_PATH = "openlist-root-path"
         private const val HEARTBEAT_INTERVAL_MS = 10_000L
         private const val SNAPSHOT_POLL_INTERVAL_MS = 5_000L
         private const val MEDIA_REPLACEMENT_SUPPRESSION_MS = 1_200L

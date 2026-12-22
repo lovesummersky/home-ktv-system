@@ -14,8 +14,8 @@ android {
         applicationId = "com.liuyue.homektv"
         minSdk = 23
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")
@@ -42,6 +42,7 @@ dependencies {
     implementation("com.jawnnypoo:physicslayout:3.0.3")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("org.videolan.android:libvlc-all:3.7.0")
 
     testImplementation("junit:junit:4.13.2")
