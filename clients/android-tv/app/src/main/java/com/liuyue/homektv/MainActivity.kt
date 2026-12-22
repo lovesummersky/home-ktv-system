@@ -145,10 +145,37 @@ class MainActivity : Activity() {
         if (!::mediaPlayer.isInitialized || mediaPlayer.isPlaying) return@Runnable
         val label = currentStatusLabel
         if (label.contains("正在打开") || label.contains("缓冲") || label.contains("准备")) {
-            val message = "播放失败：打开超时，请检查网盘地址、账号密码或文件编码"
-            lastError = message
-            setStatus(message)
+            setStatus("播放失败：打开超时，正在诊断原因")
+            diagnosePlaybackFailure("播放失败：打开超时，请检查网盘地址、账号密码或文件编码")
         }
+    }
+
+    /**
+     * libVLC 的 EncounteredError 不带原因，这里在后台对媒体地址做一次轻量探测，
+     * 把 401/404/限流/网络错误等转成明确中文提示，同时同步到手机遥控端。
+     */
+    private fun diagnosePlaybackFailure(fallback: String) {
+        val url = currentMediaUrl
+        if (url.isNullOrBlank() || (!url.startsWith("http://", true) && !url.startsWith("https://", true))) {
+            lastError = fallback
+            setStatus(fallback)
+            return
+        }
+        val config = openListConfig
+        val authHeader = config.authorizationHeader()
+        val baseUrl = config.baseUrl
+        val allowInsecure = config.allowInsecureTls
+        Thread {
+            val probe = PlaybackFailureDiagnoser.probe(url, authHeader, baseUrl, allowInsecure)
+            val message = PlaybackFailureDiagnoser.describe(probe, url)
+            roomHandler.post {
+                // 只有仍指向同一媒体、且未成功起播时才更新，避免覆盖新播放状态
+                if (currentMediaUrl == url && (!::mediaPlayer.isInitialized || !mediaPlayer.isPlaying)) {
+                    lastError = message
+                    setStatus(message)
+                }
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     private val audioTrackPollRunnable = object : Runnable {
@@ -2009,9 +2036,7 @@ class MainActivity : Activity() {
                     return
                 }
                 setStatus("播放失败")
-                if (!roomModeActive) {
-                    lastError = "播放失败：${currentTitle.orEmpty()}"
-                }
+                diagnosePlaybackFailure("播放失败：${currentTitle.orEmpty()}")
                 activeTarget?.let { target ->
                     sendTelemetryOnce(
                         target = target,

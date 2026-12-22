@@ -130,6 +130,7 @@ adb shell am start -W -n com.liuyue.homektv/.MainActivity --ez compatMode false
 - 默认密码以明文存于应用私有 SharedPreferences，仅面向家庭局域网使用。
 - 音轨显示：起播后每 400ms 轮询一次 `audioTracks`（最多 4.8 秒），读到就显示「音轨 x/y」；libVLC 对 WebDAV 流一直不给轨道列表时回落为「默认音轨」，不会卡在「正在读取音轨」。
 - 手机遥控页会同步电视端的真实状态（含「准备中」与错误信息）；媒体打开期间播放按钮显示「准备中」并禁用，避免对尚未打开的流重复发播放指令；25 秒仍未开始播放会提示「播放失败：打开超时」。
+- 播放失败诊断：libVLC 的 `EncounteredError` 事件不带错误码，401/404/限流/编码不支持都会触发同一事件。失败后 TV 端在后台对媒体地址发一次带 `Range: bytes=0-1023` 的轻量探测（跟随重定向、同源才带 Basic Auth、按配置放宽证书），把真实的 HTTP 状态或网络错误转成中文原因，例如「账号或密码错误（401）」「文件不存在（404）」「电视无法解码该格式」「连接超时」等，电视 HUD 与手机状态行同步显示，便于定位。
 - 勾选「忽略 HTTPS 证书校验」时，libVLC 取流也会跳过 TLS 校验（`:http-verify-cert=0`），避免列目录成功但播放卡住。
 
 ### 远程（公网）OpenList WebDAV

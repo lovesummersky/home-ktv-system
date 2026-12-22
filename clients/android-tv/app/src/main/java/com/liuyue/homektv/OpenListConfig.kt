@@ -208,6 +208,18 @@ data class OpenListConfig(
             return builder.toString()
         }
 
+        /** 去掉 URL 中的 user:pass@ 前缀，保留其余部分。探测请求改用 Authorization 头携带凭据。 */
+        fun stripUserInfo(url: String): String {
+            val schemeIndex = url.indexOf("://")
+            if (schemeIndex < 0) return url
+            val authorityStart = schemeIndex + 3
+            val atIndex = url.indexOf('@', authorityStart)
+            if (atIndex < 0) return url
+            val slashIndex = url.indexOf('/', authorityStart)
+            if (slashIndex in 0 until atIndex) return url
+            return url.substring(0, authorityStart) + url.substring(atIndex + 1)
+        }
+
         /** 日志脱敏：去掉 URL 中的 user:pass 部分。 */
         fun maskCredentials(url: String): String {
             val schemeIndex = url.indexOf("://")
