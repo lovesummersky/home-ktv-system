@@ -87,4 +87,32 @@ class AudioTrackUiStateTest {
 
         assertEquals(21, track?.id)
     }
+
+    @Test
+    fun audioTrackDisplayShowsLoadingThenFallsBackToDefault() {
+        assertEquals(
+            "正在读取音轨",
+            describeAudioTrackDisplay(rawTracks = null, currentTrackId = -1, hasMedia = true, timedOut = false),
+        )
+        assertEquals(
+            "默认音轨",
+            describeAudioTrackDisplay(rawTracks = null, currentTrackId = -1, hasMedia = true, timedOut = true),
+        )
+        assertEquals(
+            "音轨未加载",
+            describeAudioTrackDisplay(rawTracks = null, currentTrackId = -1, hasMedia = false, timedOut = true),
+        )
+        assertEquals(
+            "音轨 1/2",
+            describeAudioTrackDisplay(
+                rawTracks = listOf(
+                    AudioTrackOption(id = 1, name = "原唱"),
+                    AudioTrackOption(id = 2, name = "伴唱"),
+                ),
+                currentTrackId = 1,
+                hasMedia = true,
+                timedOut = true,
+            ),
+        )
+    }
 }

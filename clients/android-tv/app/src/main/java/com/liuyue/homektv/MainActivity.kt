@@ -137,6 +137,29 @@ class MainActivity : Activity() {
     private var playbackFromQueue = false
     private var lastError: String? = null
     private var playbackPaused = false
+    private var audioTrackReadTimedOut = false
+    private var audioTrackPollAttempts = 0
+    private val audioTrackPollRunnable = object : Runnable {
+        override fun run() {
+            if (!::audioTrackText.isInitialized || currentMediaUrl == null) return
+            refreshAudioTrackText()
+            if (audioTrackText.text.toString() != AUDIO_TRACK_LOADING_TEXT) {
+                return
+            }
+            audioTrackPollAttempts++
+            if (audioTrackPollAttempts >= AUDIO_TRACK_POLL_MAX_ATTEMPTS) {
+                audioTrackReadTimedOut = true
+                refreshAudioTrackText()
+                Log.i(
+                    TAG,
+                    "Audio tracks still unavailable after ${audioTrackPollAttempts * AUDIO_TRACK_POLL_INTERVAL_MS}ms; " +
+                        "falling back to default track label",
+                )
+                return
+            }
+            roomHandler.postDelayed(this, AUDIO_TRACK_POLL_INTERVAL_MS)
+        }
+    }
     private var compatMode = false
     private var compactQrSizePx = 0
     private var compactQrRenderedKey: String? = null
@@ -213,6 +236,7 @@ class MainActivity : Activity() {
         stopRoomRuntime()
         stopControllerServer()
         progressHandler.removeCallbacks(progressTicker)
+        roomHandler.removeCallbacks(audioTrackPollRunnable)
         statusHandler.removeCallbacksAndMessages(null)
         interactionHandler.removeCallbacksAndMessages(null)
         if (::mediaPlayer.isInitialized) {
@@ -1157,6 +1181,7 @@ class MainActivity : Activity() {
         playbackErrorRecovery.clear()
         currentMediaUrl = null
         currentSampleIndex = -1
+        resetAudioTrackReadState()
         if (::mediaPlayer.isInitialized && mediaPlayer.hasMedia()) {
             mediaPlayer.stop()
         }
@@ -1186,6 +1211,7 @@ class MainActivity : Activity() {
         activeTarget = null
         selectedTrackKey = null
         renderedNoticeMessage = null
+        resetAudioTrackReadState()
         nowPlayingText.text = ""
         nowPlayingText.visibility = View.GONE
         progressText.text = "00:00 / --:--"
@@ -1731,7 +1757,8 @@ class MainActivity : Activity() {
         renderRequester(target?.currentQueueEntryPreview?.requestedByName)
         setStatus("正在打开媒体")
         progressText.text = "00:00 / --:--"
-        audioTrackText.text = "正在读取音轨"
+        audioTrackText.text = AUDIO_TRACK_LOADING_TEXT
+        startAudioTrackPolling()
         refreshAudioTrackText()
         logCurrentPlaybackUrl(url, sample, target)
 
@@ -1788,6 +1815,7 @@ class MainActivity : Activity() {
             mediaPlayer.stop()
         }
         currentMediaUrl = null
+        resetAudioTrackReadState()
         progressText.text = "00:00 / --:--"
         renderRequester(null)
         refreshAudioTrackText()
@@ -2306,20 +2334,35 @@ class MainActivity : Activity() {
         }
 
         if (!::mediaPlayer.isInitialized) {
-            audioTrackText.text = "音轨未加载"
+            audioTrackText.text = AUDIO_TRACK_UNLOADED_TEXT
             return
         }
 
-        val audioTrackLabel = describeAudioTrackState(
+        val label = describeAudioTrackDisplay(
             rawTracks = currentAudioTrackOptions(),
             currentTrackId = mediaPlayer.audioTrack,
+            hasMedia = currentMediaUrl != null,
+            timedOut = audioTrackReadTimedOut,
             vocalMode = null,
         )
-        audioTrackText.text = if (audioTrackLabel == "音轨未加载" && currentMediaUrl != null) {
-            "正在读取音轨"
-        } else {
-            audioTrackLabel
+        audioTrackText.text = label
+        if (label != AUDIO_TRACK_LOADING_TEXT) {
+            roomHandler.removeCallbacks(audioTrackPollRunnable)
         }
+    }
+
+    /** 起播后定时读取音轨：libVLC 对远程流可能不再补发 ES 事件，不能只靠事件刷新。 */
+    private fun startAudioTrackPolling() {
+        roomHandler.removeCallbacks(audioTrackPollRunnable)
+        audioTrackReadTimedOut = false
+        audioTrackPollAttempts = 0
+        roomHandler.postDelayed(audioTrackPollRunnable, AUDIO_TRACK_POLL_INTERVAL_MS)
+    }
+
+    private fun resetAudioTrackReadState() {
+        roomHandler.removeCallbacks(audioTrackPollRunnable)
+        audioTrackReadTimedOut = false
+        audioTrackPollAttempts = 0
     }
 
     private fun updateProgress() {
@@ -3247,6 +3290,8 @@ class MainActivity : Activity() {
         private const val HEARTBEAT_INTERVAL_MS = 10_000L
         private const val SNAPSHOT_POLL_INTERVAL_MS = 5_000L
         private const val MEDIA_REPLACEMENT_SUPPRESSION_MS = 1_200L
+        private const val AUDIO_TRACK_POLL_INTERVAL_MS = 400L
+        private const val AUDIO_TRACK_POLL_MAX_ATTEMPTS = 12
         private const val PLAYBACK_ERROR_RECOVERY_RETRIES = 1
         private const val PLAYBACK_ERROR_RECOVERY_REWIND_MS = 1_500L
     }

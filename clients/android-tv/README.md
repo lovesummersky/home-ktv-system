@@ -128,6 +128,7 @@ adb shell am start -W -n com.liuyue.homektv/.MainActivity --ez compatMode false
 - 限流保护：目录扫描并发 3 路，所有 PROPFIND 请求经 `RequestPacer` 节流（默认 180ms 间隔 ≈ 5.5 req/s）；遇到 429/503 时按 `Retry-After` 与指数退避（间隔最多翻倍到 2s）自动重试 3 次，连续成功后缓慢恢复。多次重试仍被限流会提示「429 请求过于频繁」，此时把搜索根目录设小一些即可。
 - 媒体过滤：常见视频（mkv/mp4/avi/mov/ts/mpg/rmvb 等）与音频（mp3/flac/wav/m4a 等）扩展名。
 - 默认密码以明文存于应用私有 SharedPreferences，仅面向家庭局域网使用。
+- 音轨显示：起播后每 400ms 轮询一次 `audioTracks`（最多 4.8 秒），读到就显示「音轨 x/y」；libVLC 对 WebDAV 流一直不给轨道列表时回落为「默认音轨」，不会卡在「正在读取音轨」。
 
 ### 远程（公网）OpenList WebDAV
 
