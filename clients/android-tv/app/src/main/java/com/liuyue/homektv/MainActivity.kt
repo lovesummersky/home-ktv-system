@@ -43,6 +43,8 @@ class MainActivity : Activity() {
     private lateinit var emojiPhysicsLayer: PhysicsFrameLayout
     private lateinit var bottomPanel: LinearLayout
     private lateinit var idlePairingOverlay: LinearLayout
+    private lateinit var idleQrPanel: LinearLayout
+    private lateinit var idleHomePanel: LinearLayout
     private lateinit var idleQrImage: ImageView
     private lateinit var idlePromptText: TextView
     private lateinit var idleStatusDot: View
@@ -129,6 +131,15 @@ class MainActivity : Activity() {
         applyLaunchConfig(launchConfigFromIntent(intent))
     }
 
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (!roomModeActive && currentMediaUrl != null) {
+            returnToStandaloneHome()
+            return
+        }
+        super.onBackPressed()
+    }
+
     override fun onResume() {
         super.onResume()
         hideSystemUi()
@@ -185,7 +196,7 @@ class MainActivity : Activity() {
             KeyEvent.KEYCODE_BUTTON_R1 -> {
                 if (roomModeActive) {
                     requestVocalSwitch()
-                } else {
+                } else if (currentMediaUrl != null) {
                     playNextDemoSample()
                 }
                 true
@@ -476,14 +487,14 @@ class MainActivity : Activity() {
             },
         )
 
-        val qrPanel = LinearLayout(this).apply {
+        idleQrPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(28), dp(28), dp(28), dp(24))
             background = roundedBackground(Color.WHITE, dp(8).toFloat())
         }
         idlePairingOverlay.addView(
-            qrPanel,
+            idleQrPanel,
             LinearLayout.LayoutParams(dp(344), LinearLayout.LayoutParams.WRAP_CONTENT),
         )
 
@@ -491,7 +502,7 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.WHITE)
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
-        qrPanel.addView(idleQrImage, LinearLayout.LayoutParams(dp(276), dp(276)))
+        idleQrPanel.addView(idleQrImage, LinearLayout.LayoutParams(dp(276), dp(276)))
 
         idlePromptText = TextView(this).apply {
             text = "HomeKTV 请扫码点歌"
@@ -501,9 +512,15 @@ class MainActivity : Activity() {
             setPadding(0, dp(18), 0, 0)
             includeFontPadding = false
         }
-        qrPanel.addView(
+        idleQrPanel.addView(
             idlePromptText,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+
+        idleHomePanel = buildStandaloneHomePanel()
+        idlePairingOverlay.addView(
+            idleHomePanel,
+            LinearLayout.LayoutParams(dp(360), LinearLayout.LayoutParams.WRAP_CONTENT),
         )
 
         playingQrPanel = LinearLayout(this).apply {
@@ -525,6 +542,125 @@ class MainActivity : Activity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
         playingQrPanel.addView(playingQrImage, LinearLayout.LayoutParams(dp(96), dp(96)))
+    }
+
+    private fun buildStandaloneHomePanel(): LinearLayout {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(28), dp(26), dp(28), dp(26))
+            background = panelBackground(
+                color = Color.argb(198, 9, 14, 24),
+                radius = dp(12).toFloat(),
+                strokeColor = Color.argb(64, 148, 163, 184),
+            )
+        }
+
+        panel.addView(
+            TextView(this).apply {
+                text = "本地模式"
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(toneColor(TvStatusTone.WARNING))
+                includeFontPadding = false
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                background = statusPillBackground(TvStatusTone.WARNING)
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+
+        panel.addView(
+            TextView(this).apply {
+                text = "系统已就绪"
+                textSize = 30f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                includeFontPadding = false
+                setPadding(0, dp(16), 0, 0)
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+
+        panel.addView(
+            TextView(this).apply {
+                text = "房间连接已关闭，无需扫码，打开即用"
+                textSize = 15f
+                setTextColor(Color.rgb(148, 163, 184))
+                includeFontPadding = false
+                setPadding(0, dp(8), 0, 0)
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+
+        panel.addView(
+            View(this).apply {
+                setBackgroundColor(Color.argb(46, 148, 163, 184))
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                topMargin = dp(20)
+                bottomMargin = dp(18)
+            },
+        )
+
+        panel.addView(
+            TextView(this).apply {
+                text = "遥控器操作"
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.rgb(100, 116, 139))
+                includeFontPadding = false
+                letterSpacing = 0.08f
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+
+        val hints = listOf(
+            "确认键" to "播放 / 暂停",
+            "左右键" to "快退 / 快进 10 秒",
+            "上下键" to "切换原唱 / 伴唱",
+            "返回键" to "停止播放并回到首页",
+        )
+        hints.forEachIndexed { index, (key, action) ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            row.addView(
+                TextView(this).apply {
+                    text = key
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.rgb(226, 232, 240))
+                    includeFontPadding = false
+                    gravity = Gravity.CENTER
+                    setPadding(dp(10), dp(5), dp(10), dp(5))
+                    background = panelBackground(
+                        color = Color.rgb(30, 41, 59),
+                        radius = dp(6).toFloat(),
+                        strokeColor = Color.argb(84, 148, 163, 184),
+                    )
+                },
+                LinearLayout.LayoutParams(dp(84), LinearLayout.LayoutParams.WRAP_CONTENT),
+            )
+            row.addView(
+                TextView(this).apply {
+                    text = action
+                    textSize = 15f
+                    setTextColor(Color.rgb(203, 213, 225))
+                    includeFontPadding = false
+                },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    leftMargin = dp(14)
+                },
+            )
+            panel.addView(
+                row,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = if (index == 0) dp(12) else dp(10)
+                },
+            )
+        }
+
+        return panel
     }
 
     private fun buildIdleStatusPill(): LinearLayout {
@@ -656,17 +792,63 @@ class MainActivity : Activity() {
     private fun applyLaunchConfig(config: LaunchConfig) {
         this.config = config
         currentApiBaseUrl = config.apiBaseUrl
-        if (config.mediaUrl == null) {
+        if (config.mediaUrl != null) {
+            stopRoomRuntime()
+            roomModeActive = false
+            currentSampleIndex = -1
+            nextSampleButton.visibility = View.GONE
+            renderPairingOverlay(TvPairingOverlayState.from(roomModeActive = false, snapshot = null))
+            playUrl(config.mediaUrl)
+            return
+        }
+        if (config.roomConnectEnabled) {
             startRoomMode(config)
             return
         }
+        startStandaloneMode()
+    }
 
+    private fun startStandaloneMode() {
         stopRoomRuntime()
         roomModeActive = false
+        playerClient = null
+        clearRoomInteractions()
+        activeTarget = null
+        latestSnapshot = null
+        selectedTrackKey = null
+        renderedNoticeMessage = null
+        sentTelemetryKeys.clear()
+        playbackErrorRecovery.clear()
+        currentMediaUrl = null
         currentSampleIndex = -1
+        if (::mediaPlayer.isInitialized && mediaPlayer.hasMedia()) {
+            mediaPlayer.stop()
+        }
         nextSampleButton.visibility = View.GONE
-        renderPairingOverlay(TvPairingOverlayState.from(roomModeActive = false, snapshot = null))
-        playUrl(config.mediaUrl)
+        renderPairingOverlay(
+            TvPairingOverlayState.from(roomModeActive = false, snapshot = null, standaloneIdle = true),
+        )
+        setStatus("本地模式")
+        progressText.text = "00:00 / --:--"
+        renderRequester(null)
+        refreshAudioTrackText()
+    }
+
+    private fun returnToStandaloneHome() {
+        if (::mediaPlayer.isInitialized && mediaPlayer.hasMedia()) {
+            mediaPlayer.stop()
+        }
+        currentMediaUrl = null
+        activeTarget = null
+        selectedTrackKey = null
+        renderedNoticeMessage = null
+        progressText.text = "00:00 / --:--"
+        renderRequester(null)
+        renderPairingOverlay(
+            TvPairingOverlayState.from(roomModeActive = false, snapshot = null, standaloneIdle = true),
+        )
+        setStatus("本地模式")
+        refreshAudioTrackText()
     }
 
     private fun startRoomMode(config: LaunchConfig) {
@@ -700,6 +882,7 @@ class MainActivity : Activity() {
             deviceName = config.deviceName,
             callback = uiCallback(
                 onSuccess = { result ->
+                    if (!roomModeActive) return@uiCallback
                     setStatus("电视在线，等待点歌")
                     result.snapshot?.let(::applyRoomSnapshot)
                     openRealtime()
@@ -709,6 +892,7 @@ class MainActivity : Activity() {
                     roomHandler.postDelayed(snapshotPoller, SNAPSHOT_POLL_INTERVAL_MS)
                 },
                 onError = { error ->
+                    if (!roomModeActive) return@uiCallback
                     setStatus("电视注册失败：${error.shortMessage()}")
                     roomHandler.removeCallbacks(snapshotPoller)
                     roomHandler.postDelayed(snapshotPoller, 1500)
@@ -730,6 +914,7 @@ class MainActivity : Activity() {
     }
 
     private fun openRealtime() {
+        if (!roomModeActive) return
         val client = playerClient ?: return
         realtimeSocket?.close(1000, "reconnect")
         realtimeSocket = client.openRealtime(
@@ -858,6 +1043,9 @@ class MainActivity : Activity() {
 
     private fun playUrl(url: String, sample: DemoMediaSample? = null, target: PlaybackTarget? = null) {
         currentMediaUrl = url
+        if (!roomModeActive) {
+            renderPairingOverlay(TvPairingOverlayState.from(roomModeActive = false, snapshot = null))
+        }
         renderRequester(target?.currentQueueEntryPreview?.requestedByName)
         setStatus("正在打开媒体")
         progressText.text = "00:00 / --:--"
@@ -2108,9 +2296,12 @@ class MainActivity : Activity() {
     }
 
     private fun renderPairingOverlay(state: TvPairingOverlayState) {
+        val showHomeOverlay = state.showIdlePairing || state.showStandaloneHome
         idleBackgroundImage.visibility = if (state.showIdleBackground) View.VISIBLE else View.GONE
         bottomPanel.visibility = if (state.showPlaybackHud) View.VISIBLE else View.GONE
-        idlePairingOverlay.visibility = if (state.showIdlePairing) View.VISIBLE else View.GONE
+        idlePairingOverlay.visibility = if (showHomeOverlay) View.VISIBLE else View.GONE
+        idleQrPanel.visibility = if (state.showIdlePairing) View.VISIBLE else View.GONE
+        idleHomePanel.visibility = if (state.showStandaloneHome) View.VISIBLE else View.GONE
         playingQrPanel.visibility = if (state.showPlayingQr) View.VISIBLE else View.GONE
 
         val payload = state.qrPayload
@@ -2142,7 +2333,12 @@ class MainActivity : Activity() {
                 ?: data?.asDirectMediaUrl(),
             rawDeviceId = intent.getStringExtra(EXTRA_DEVICE_ID) ?: data?.getQueryParameter(EXTRA_DEVICE_ID),
             rawDeviceName = intent.getStringExtra(EXTRA_DEVICE_NAME) ?: data?.getQueryParameter(EXTRA_DEVICE_NAME),
+            rawRoomConnect = intent.rawExtra(EXTRA_ROOM_CONNECT) ?: data?.getQueryParameter(EXTRA_ROOM_CONNECT),
         )
+    }
+
+    private fun Intent.rawExtra(name: String): String? {
+        return extras?.get(name)?.toString()
     }
 
     private fun Uri.asDirectMediaUrl(): String? {
@@ -2273,7 +2469,7 @@ class MainActivity : Activity() {
     private fun idleStatusDotColor(label: String): Int {
         return when {
             label.contains("冲突") || label.contains("异常") -> Color.rgb(248, 113, 113)
-            label.contains("注册") || label.contains("同步") -> Color.rgb(251, 191, 36)
+            label.contains("注册") || label.contains("同步") || label.contains("本地") -> Color.rgb(251, 191, 36)
             else -> Color.rgb(52, 211, 153)
         }
     }
@@ -2323,6 +2519,7 @@ class MainActivity : Activity() {
         private const val EXTRA_MEDIA_URL = "mediaUrl"
         private const val EXTRA_DEVICE_ID = "deviceId"
         private const val EXTRA_DEVICE_NAME = "deviceName"
+        private const val EXTRA_ROOM_CONNECT = "roomConnect"
         private const val PREFERENCES_NAME = "homektv-tv"
         private const val PREFERENCE_DEVICE_ID = "device-id"
         private const val HEARTBEAT_INTERVAL_MS = 10_000L

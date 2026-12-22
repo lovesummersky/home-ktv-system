@@ -16,6 +16,47 @@ class LaunchConfigTest {
         assertEquals("https://ktv-api.shaolongfei.com", config.apiBaseUrl)
         assertEquals("living-room", config.roomSlug)
         assertNull(config.mediaUrl)
+        assertEquals(false, config.roomConnectEnabled)
+    }
+
+    @Test
+    fun roomConnectIsOptInOnly() {
+        assertEquals(
+            true,
+            LaunchConfig.from(
+                rawApiBaseUrl = null,
+                rawRoom = null,
+                rawMediaUrl = null,
+                rawRoomConnect = "true",
+            ).roomConnectEnabled,
+        )
+        assertEquals(
+            true,
+            LaunchConfig.from(
+                rawApiBaseUrl = null,
+                rawRoom = null,
+                rawMediaUrl = null,
+                rawRoomConnect = " 1 ",
+            ).roomConnectEnabled,
+        )
+        assertEquals(
+            false,
+            LaunchConfig.from(
+                rawApiBaseUrl = null,
+                rawRoom = null,
+                rawMediaUrl = null,
+                rawRoomConnect = "false",
+            ).roomConnectEnabled,
+        )
+        assertEquals(
+            false,
+            LaunchConfig.from(
+                rawApiBaseUrl = null,
+                rawRoom = null,
+                rawMediaUrl = null,
+                rawRoomConnect = "unknown",
+            ).roomConnectEnabled,
+        )
     }
 
     @Test

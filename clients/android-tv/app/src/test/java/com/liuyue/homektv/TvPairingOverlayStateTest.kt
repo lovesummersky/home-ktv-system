@@ -40,9 +40,26 @@ class TvPairingOverlayStateTest {
         )
 
         assertEquals(false, state.showIdlePairing)
+        assertEquals(false, state.showStandaloneHome)
         assertEquals(false, state.showIdleBackground)
         assertEquals(false, state.showPlayingQr)
         assertEquals(true, state.showPlaybackHud)
+        assertEquals(null, state.qrPayload)
+    }
+
+    @Test
+    fun standaloneIdleShowsHomeOverlayWithoutQrOrHud() {
+        val state = TvPairingOverlayState.from(
+            roomModeActive = false,
+            snapshot = null,
+            standaloneIdle = true,
+        )
+
+        assertEquals(false, state.showIdlePairing)
+        assertEquals(true, state.showStandaloneHome)
+        assertEquals(true, state.showIdleBackground)
+        assertEquals(false, state.showPlayingQr)
+        assertEquals(false, state.showPlaybackHud)
         assertEquals(null, state.qrPayload)
     }
 

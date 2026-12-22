@@ -44,4 +44,10 @@ class TvStatusNoticeTest {
         assertEquals("电视已连接", idleStatusLabelFor("电视在线，等待点歌"))
         assertEquals("正在注册电视", idleStatusLabelFor("正在注册电视"))
     }
+
+    @Test
+    fun standaloneModeIsSteadyHomeStatus() {
+        assertEquals("本地模式", idleStatusLabelFor("本地模式"))
+        assertNull(tvStatusNoticeFor("本地模式"))
+    }
 }

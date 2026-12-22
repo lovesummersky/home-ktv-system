@@ -56,11 +56,18 @@ adb connect <TV_IP>:5555
 adb install -r clients/android-tv/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-启动。默认连接当前服务器 `https://ktv-api.shaolongfei.com`：
+启动。默认以**本地模式**启动：不连接房间、不注册电视、不显示点歌二维码，打开直接进入本地主界面：
+
+```bash
+adb shell am start -W -n com.liuyue.homektv/.MainActivity
+```
+
+如需启用房间连接（注册电视 + 手机扫码点歌 + 队列播放），显式传入 `roomConnect`：
 
 ```bash
 adb shell am start -W \
   -n com.liuyue.homektv/.MainActivity \
+  --ez roomConnect true \
   --es room living-room \
   --es deviceName "Living Room TV"
 ```
@@ -70,12 +77,23 @@ adb shell am start -W \
 ```bash
 adb shell am start -W \
   -n com.liuyue.homektv/.MainActivity \
+  --ez roomConnect true \
   --es apiBaseUrl http://<LAN_IP>:4000 \
   --es room living-room \
   --es deviceName "Living Room TV"
 ```
 
 本地开发时，`apiBaseUrl` 必须是电视能访问的电脑局域网地址。
+
+## 启动模式
+
+| 模式 | 触发方式 | 行为 |
+| --- | --- | --- |
+| 本地模式（默认） | 直接启动 | 进入本地主界面，不发起任何房间注册、心跳、轮询或 WebSocket 连接，不展示二维码；可用遥控器播放/暂停、快进快退、切换音轨，返回键回到首页 |
+| 房间模式 | `--ez roomConnect true` | 注册电视、展示点歌二维码、接收房间快照与实时事件，行为与之前一致 |
+| 直连媒体 | `--es mediaUrl <url>` | 跳过房间与首页，直接播放指定媒体地址 |
+
+默认值由 `LaunchConfig.DEFAULT_ROOM_CONNECT` 控制，需要恢复“启动即连房间”时把它改为 `true` 即可。
 
 ## 播放规则
 

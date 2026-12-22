@@ -32,6 +32,7 @@ fun tvStatusNoticeFor(rawMessage: String): TvStatusNotice? {
 fun idleStatusLabelFor(rawMessage: String): String? {
     val message = rawMessage.trim()
     return when {
+        message.contains("本地模式") -> "本地模式"
         message.contains("注册失败") || message.contains("快照失败") -> "连接异常"
         message.contains("正在注册") -> "正在注册电视"
         message.contains("等待点歌") || message.contains("电视在线") -> "电视已连接"
@@ -42,6 +43,7 @@ fun idleStatusLabelFor(rawMessage: String): String? {
 
 private fun isSteadyStateMessage(message: String): Boolean {
     return message == "电视在线，等待点歌" ||
+        message == "本地模式" ||
         message == "已停止" ||
         message == "已暂停" ||
         message == "正在播放" ||
