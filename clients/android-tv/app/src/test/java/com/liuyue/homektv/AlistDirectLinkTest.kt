@@ -2,7 +2,11 @@ package com.liuyue.homektv
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 
 class AlistDirectLinkTest {
 
@@ -99,5 +103,24 @@ class AlistDirectLinkTest {
         assertNull(AlistDirectLinkResolver.parseLink("""{"code":500,"message":"err"}"""))
         assertNull(AlistDirectLinkResolver.parseLink("""{"code":200,"data":{"headers":{}}}"""))
         assertNull(AlistDirectLinkResolver.parseLink(null))
+    }
+
+    @Test
+    fun preferIPv4_filtersOutIPv6WhenIPv4Present() {
+        val v4 = InetAddress.getByName("192.168.1.10")
+        val v6 = InetAddress.getByName("2001:db8::1")
+        assertTrue(v4 is Inet4Address)
+        assertTrue(v6 is Inet6Address)
+        val result = AlistDirectLinkResolver.preferIPv4(listOf(v6, v4))
+        assertEquals(1, result.size)
+        assertTrue(result[0] is Inet4Address)
+    }
+
+    @Test
+    fun preferIPv4_fallsBackToOriginalWhenNoIPv4() {
+        val v6 = InetAddress.getByName("2001:db8::1")
+        val result = AlistDirectLinkResolver.preferIPv4(listOf(v6))
+        assertEquals(1, result.size)
+        assertTrue(result[0] is Inet6Address)
     }
 }

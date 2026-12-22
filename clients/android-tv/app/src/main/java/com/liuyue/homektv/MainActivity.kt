@@ -3402,7 +3402,7 @@ class MainActivity : Activity() {
         private const val HEARTBEAT_INTERVAL_MS = 10_000L
         private const val SNAPSHOT_POLL_INTERVAL_MS = 5_000L
         private const val MEDIA_REPLACEMENT_SUPPRESSION_MS = 1_200L
-        private const val PLAYBACK_OPEN_TIMEOUT_MS = 90_000L
+        private const val PLAYBACK_OPEN_TIMEOUT_MS = 35_000L
         private const val AUDIO_TRACK_POLL_INTERVAL_MS = 400L
         private const val AUDIO_TRACK_POLL_MAX_ATTEMPTS = 12
         private const val PLAYBACK_ERROR_RECOVERY_RETRIES = 1

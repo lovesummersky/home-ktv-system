@@ -1,10 +1,13 @@
 package com.liuyue.homektv
 
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
@@ -184,12 +187,31 @@ object AlistDirectLinkResolver {
     fun resolve(config: OpenListConfig, path: String, client: OkHttpClient): AlistDirectLink? =
         resolveDetailed(config, path, client).link
 
-    /** 构造带配置超时与证书策略的客户端。网络较慢时放宽超时，避免直链解析被误判为失败。 */
+    /**
+     * Android TV 上 IPv6 常解析成功但实际不通，连接会一直挂起直到超时——
+     * 表现为「解析一直不超时」。这里强制优先 IPv4，并配合较短的超时快速失败/回退，
+     * 避免卡在解析界面。
+     */
+    /** 纯函数：IPv4 优先，没有 IPv4 时退回原列表。便于单测。 */
+    fun preferIPv4(all: List<InetAddress>): List<InetAddress> {
+        val v4 = all.filterIsInstance<Inet4Address>()
+        return if (v4.isNotEmpty()) v4 else all
+    }
+
+    private val IPv4FirstDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val all = runCatching { Dns.SYSTEM.lookup(hostname) }.getOrDefault(emptyList())
+            return preferIPv4(all)
+        }
+    }
+
+    /** 构造带配置超时与证书策略的客户端。IPv4 优先 + 合理超时，避免解析长时间挂起。 */
     fun buildClient(allowInsecureTls: Boolean): OkHttpClient {
         return WebDavClient.defaultHttpClient(allowInsecureTls).newBuilder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(40, TimeUnit.SECONDS)
-            .callTimeout(90, TimeUnit.SECONDS)
+            .dns(IPv4FirstDns)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(35, TimeUnit.SECONDS)
             .build()
     }
 }
