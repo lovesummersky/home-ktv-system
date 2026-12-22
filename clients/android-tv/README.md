@@ -123,7 +123,8 @@ adb shell am start -W -n com.liuyue.homektv/.MainActivity --ez compatMode false
 
 实现要点：
 
-- 协议只用 WebDAV：`PROPFIND Depth: 1` 列目录 + Basic Auth；播放直接走 WebDAV 文件地址，由 libVLC 取流（凭据同时写入 URL userinfo 与 `:http-user` / `:http-pwd` 媒体选项，日志会脱敏）。
+- 列目录用 WebDAV：`PROPFIND Depth: 1` + Basic Auth（凭据写入 URL userinfo 与 `:http-user` / `:http-pwd`，日志脱敏）。
+- 播放优先走 AList 原生 API 直链：`POST /api/auth/login` 拿 token → `POST /api/fs/link` 拿带签名的直链及随行 `User-Agent` / `Referer`（写入 libVLC 的 `:http-user-agent` / `:http-referrer`），与 AList 网页播放同一条链路。这是为了绕开 WebDAV GET 对夸克等网盘返回 404 的问题（列目录正常、网页能播、WebDAV GET 却 404）；解析在后台线程进行，带竞态保护，解析失败时回退到 WebDAV 文件地址。
 - 搜索限制：最多 200 条结果、240 个目录、5 层深度、20 秒超时，超出会返回 `truncated=true`。
 - 限流保护：目录扫描并发 3 路，所有 PROPFIND 请求经 `RequestPacer` 节流（默认 180ms 间隔 ≈ 5.5 req/s）；遇到 429/503 时按 `Retry-After` 与指数退避（间隔最多翻倍到 2s）自动重试 3 次，连续成功后缓慢恢复。多次重试仍被限流会提示「429 请求过于频繁」，此时把搜索根目录设小一些即可。
 - 媒体过滤：常见视频（mkv/mp4/avi/mov/ts/mpg/rmvb 等）与音频（mp3/flac/wav/m4a 等）扩展名。

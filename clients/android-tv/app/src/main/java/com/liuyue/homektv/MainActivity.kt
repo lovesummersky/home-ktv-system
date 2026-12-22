@@ -136,6 +136,7 @@ class MainActivity : Activity() {
     private var currentTitle: String? = null
     private var currentStatusLabel: String = ""
     private var playbackFromQueue = false
+    private var directLinkRequestSeq = 0
     private var lastError: String? = null
     private var playbackPaused = false
     private var audioTrackReadTimedOut = false
@@ -1352,12 +1353,34 @@ class MainActivity : Activity() {
         } else {
             openList.username to openList.password
         }
-        playUrl(
-            url = openList.streamUrl(item.path),
-            title = item.name,
-            httpAuth = auth,
-            fromQueue = true,
-        )
+        val webDavUrl = openList.streamUrl(item.path)
+        val seq = ++directLinkRequestSeq
+        setStatus("正在解析播放地址")
+        // AList 网页播放走原生 API(/api/fs/link) 拿签名直链，WebDAV GET 对夸克会 404。
+        // 后台解析直链；成功用直链播放，失败回退 WebDAV。带 seq 竞态保护。
+        Thread {
+            val direct = runCatching {
+                AlistDirectLinkResolver.resolve(openList, item.path, AlistDirectLinkResolver.buildClient(openList.allowInsecureTls))
+            }.getOrNull()
+            roomHandler.post {
+                if (seq != directLinkRequestSeq) return@post
+                if (direct != null) {
+                    playUrl(
+                        url = direct.url,
+                        title = item.name,
+                        directLink = direct,
+                        fromQueue = true,
+                    )
+                } else {
+                    playUrl(
+                        url = webDavUrl,
+                        title = item.name,
+                        httpAuth = auth,
+                        fromQueue = true,
+                    )
+                }
+            }
+        }.start()
     }
 
     private fun playQueueStep(step: () -> QueueItem?): Boolean {
@@ -1799,6 +1822,7 @@ class MainActivity : Activity() {
         title: String? = null,
         httpAuth: Pair<String, String>? = null,
         fromQueue: Boolean = false,
+        directLink: AlistDirectLink? = null,
     ) {
         currentMediaUrl = url
         if (!roomModeActive) {
@@ -1833,6 +1857,11 @@ class MainActivity : Activity() {
         if (httpAuth != null) {
             media.addOption(":http-user=${httpAuth.first}")
             media.addOption(":http-pwd=${httpAuth.second}")
+        }
+        // 网页同款原生 API 直链：夸克签名直链必须带返回的 UA/Referer，否则 403/404
+        if (directLink != null) {
+            directLink.userAgent?.let { media.addOption(":http-user-agent=$it") }
+            directLink.referer?.let { media.addOption(":http-referrer=$it") }
         }
         // 网盘设置里勾选忽略证书校验时，libVLC 取流也要跳过 TLS 校验，否则会卡在打开媒体
         if (openListConfig.allowInsecureTls) {
