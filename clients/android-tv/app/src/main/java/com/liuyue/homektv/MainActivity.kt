@@ -137,6 +137,8 @@ class MainActivity : Activity() {
     private var currentStatusLabel: String = ""
     private var playbackFromQueue = false
     private var directLinkRequestSeq = 0
+    // 最近一次 AList 直链解析失败原因；回退 WebDAV 仍失败时优先显示它，避免误导成"网盘路径不存在"
+    private var lastDirectLinkError: String? = null
     private var lastError: String? = null
     private var playbackPaused = false
     private var audioTrackReadTimedOut = false
@@ -156,6 +158,14 @@ class MainActivity : Activity() {
      * 把 401/404/限流/网络错误等转成明确中文提示，同时同步到手机遥控端。
      */
     private fun diagnosePlaybackFailure(fallback: String) {
+        // 若本次播放曾回退自 WebDAV（直链解析失败），优先显示直链解析的真实原因，
+        // 避免 WebDAV 404 把原因覆盖成误导性的「网盘路径不存在」。
+        val directError = lastDirectLinkError
+        if (!directError.isNullOrBlank()) {
+            lastError = directError
+            setStatus(directError)
+            return
+        }
         val url = currentMediaUrl
         // 房间模式的服务端网关相对路径（/media/nas/...）：直接给出针对性提示，无需探测
         if (!url.isNullOrBlank() && PlaybackFailureDiagnoser.isGatewayUrl(url)) {
@@ -1355,23 +1365,28 @@ class MainActivity : Activity() {
         }
         val webDavUrl = openList.streamUrl(item.path)
         val seq = ++directLinkRequestSeq
-        setStatus("正在解析播放地址")
+        setStatus("正在解析播放地址（网络较慢请稍候）")
         // AList 网页播放走原生 API(/api/fs/link) 拿签名直链，WebDAV GET 对夸克会 404。
-        // 后台解析直链；成功用直链播放，失败回退 WebDAV。带 seq 竞态保护。
+        // 后台解析直链；成功用直链播放，失败记住原因并回退 WebDAV。带 seq 竞态保护。
         Thread {
-            val direct = runCatching {
-                AlistDirectLinkResolver.resolve(openList, item.path, AlistDirectLinkResolver.buildClient(openList.allowInsecureTls))
-            }.getOrNull()
+            val result = runCatching {
+                AlistDirectLinkResolver.resolveDetailed(
+                    openList, item.path, AlistDirectLinkResolver.buildClient(openList.allowInsecureTls)
+                )
+            }.getOrDefault(AlistResolveResult(error = "解析播放地址超时或异常，请检查网络"))
             roomHandler.post {
                 if (seq != directLinkRequestSeq) return@post
-                if (direct != null) {
+                if (result.link != null) {
+                    lastDirectLinkError = null
                     playUrl(
-                        url = direct.url,
+                        url = result.link.url,
                         title = item.name,
-                        directLink = direct,
+                        directLink = result.link,
                         fromQueue = true,
                     )
                 } else {
+                    // 记住直链解析失败原因；若回退的 WebDAV 也失败，诊断会优先显示它
+                    lastDirectLinkError = result.error
                     playUrl(
                         url = webDavUrl,
                         title = item.name,
@@ -1380,7 +1395,7 @@ class MainActivity : Activity() {
                     )
                 }
             }
-        }.start()
+        }.apply { isDaemon = true }.start()
     }
 
     private fun playQueueStep(step: () -> QueueItem?): Boolean {
@@ -3387,7 +3402,7 @@ class MainActivity : Activity() {
         private const val HEARTBEAT_INTERVAL_MS = 10_000L
         private const val SNAPSHOT_POLL_INTERVAL_MS = 5_000L
         private const val MEDIA_REPLACEMENT_SUPPRESSION_MS = 1_200L
-        private const val PLAYBACK_OPEN_TIMEOUT_MS = 25_000L
+        private const val PLAYBACK_OPEN_TIMEOUT_MS = 90_000L
         private const val AUDIO_TRACK_POLL_INTERVAL_MS = 400L
         private const val AUDIO_TRACK_POLL_MAX_ATTEMPTS = 12
         private const val PLAYBACK_ERROR_RECOVERY_RETRIES = 1

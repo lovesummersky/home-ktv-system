@@ -23,6 +23,42 @@ class AlistDirectLinkTest {
     }
 
     @Test
+    fun apiRoot_stripsSubdirectoryAfterDav() {
+        // 用户把子目录拼进 baseUrl：API 根必须停在 /dav 之前，否则登录请求发到 /dav/kuake/api 会 404
+        assertEquals(
+            "https://alist.52088866.xyz",
+            AlistDirectLinkResolver.apiRoot("https://alist.52088866.xyz/dav/kuake"),
+        )
+        assertEquals(
+            "https://alist.52088866.xyz",
+            AlistDirectLinkResolver.apiRoot("https://alist.52088866.xyz/dav/kuake/"),
+        )
+        assertEquals(
+            "https://pan.example.com/openlist",
+            AlistDirectLinkResolver.apiRoot("https://pan.example.com/openlist/dav/音乐/KTV"),
+        )
+    }
+
+    @Test
+    fun apiPath_restoresFullAlistPath() {
+        // baseUrl 只到 /dav，item.path 已含子目录
+        assertEquals(
+            "/kuake/阿杜-Andy.mkv",
+            AlistDirectLinkResolver.apiPath("https://alist.52088866.xyz/dav", "/kuake/阿杜-Andy.mkv"),
+        )
+        // baseUrl 拼进 /dav/kuake，item.path 不含子目录 -> 需补回 kuake
+        assertEquals(
+            "/kuake/阿杜-Andy.mkv",
+            AlistDirectLinkResolver.apiPath("https://alist.52088866.xyz/dav/kuake", "/阿杜-Andy.mkv"),
+        )
+        // item.path 无前导斜杠
+        assertEquals(
+            "/kuake/阿杜-Andy.mkv",
+            AlistDirectLinkResolver.apiPath("https://alist.52088866.xyz/dav/kuake", "阿杜-Andy.mkv"),
+        )
+    }
+
+    @Test
     fun parseToken_extractsToken() {
         val body = """{"code":200,"message":"success","data":{"token":"eyJhbGciOi","expired":1700000000}}"""
         assertEquals("eyJhbGciOi", AlistDirectLinkResolver.parseToken(body))

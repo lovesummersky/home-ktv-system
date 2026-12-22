@@ -14,10 +14,9 @@ import java.util.concurrent.TimeUnit
  * 背景：电视端此前用 WebDAV 的 GET(/dav/文件) 取流，对夸克网盘在某些情况下
  * 会返回 404（列目录 PROPFIND 正常、网页播放正常，唯独 WebDAV GET 失败）。
  * 而 AList 网页播放走的是原生 API：先登录拿 token，再 POST /api/fs/link 拿
- * 带签名的直链和随行请求头（User-Agent / Referer）。这条链路网页已验证可用，
- * 让电视端复用同一条链路即可绕开 WebDAV GET 的 404。
+ * 带签名的直链。让电视端复用同一条链路即可绕开 WebDAV GET 的 404。
  *
- * 纯解析逻辑（apiRoot / 响应字段提取）抽成静态函数，便于单元测试。
+ * 纯解析逻辑（apiRoot / apiPath / 响应字段提取）抽成静态函数，便于单元测试。
  */
 
 /** 可直接交给 libVLC 播放的直链及随行请求头。 */
@@ -27,14 +26,26 @@ data class AlistDirectLink(
     val referer: String? = null,
 )
 
+/** 直链解析结果：成功带 link；失败带可直接显示的中文原因。 */
+data class AlistResolveResult(
+    val link: AlistDirectLink? = null,
+    val error: String? = null,
+)
+
 object AlistDirectLinkResolver {
 
     private val JSON = "application/json; charset=utf-8".toMediaType()
 
     /**
      * 从 WebDAV baseUrl 推导 AList API 根地址。
-     * baseUrl 形如 http://host:5244/dav 或 https://pan.example.com/openlist/dav，
-     * 去掉末尾的 /dav 段得到 API 根 http://host:5244 或 https://pan.example.com/openlist。
+     *
+     * 关键：AList 的 WebDAV 端点固定在 /dav，而用户常把子目录也拼进 baseUrl，
+     * 例如 https://host/dav/kuake。此时 API 根仍是 /dav 之前的部分（https://host），
+     * 绝不能把 /dav/kuake 当根，否则登录请求发到 /dav/kuake/api/auth/login 直接 404。
+     *
+     * - https://host:5244/dav        -> https://host:5244
+     * - https://host/dav/kuake       -> https://host
+     * - https://host/openlist/dav/x  -> https://host/openlist
      */
     fun apiRoot(baseUrl: String): String? {
         val clean = baseUrl.trim().trimEnd('/')
@@ -42,13 +53,32 @@ object AlistDirectLinkResolver {
         val scheme = uri.scheme?.lowercase() ?: return null
         val host = uri.host ?: return null
         val port = if (uri.port > 0) ":${uri.port}" else ""
-        var path = uri.rawPath.orEmpty().trimEnd('/')
-        if (path.equals("/dav", ignoreCase = true)) {
-            path = ""
-        } else if (path.endsWith("/dav", ignoreCase = true)) {
-            path = path.removeSuffix("/dav")
-        }
-        return "$scheme://$host$port$path"
+        val path = uri.rawPath.orEmpty()
+        val davIndex = path.lowercase().lastIndexOf("/dav")
+        val rootPath = if (davIndex >= 0) path.substring(0, davIndex) else path.trimEnd('/')
+        return "$scheme://$host$port${rootPath.trimEnd('/')}"
+    }
+
+    /**
+     * 把 WebDAV 列目录得到的相对路径还原成 AList API 需要的完整路径。
+     *
+     * baseUrl 里 /dav 之后的部分是 WebDAV 挂载子目录，需要拼回 item.path 前面。
+     * - baseUrl=https://host/dav,        item=/kuake/阿杜.mkv -> /kuake/阿杜.mkv
+     * - baseUrl=https://host/dav/kuake,  item=/阿杜.mkv        -> /kuake/阿杜.mkv
+     */
+    fun apiPath(baseUrl: String, itemPath: String): String {
+        val clean = baseUrl.trim().trimEnd('/')
+        val uri = runCatching { URI(clean) }.getOrNull() ?: return normalize(itemPath)
+        val path = uri.rawPath.orEmpty()
+        val davIndex = path.lowercase().lastIndexOf("/dav")
+        val mountPrefix = if (davIndex >= 0) path.substring(davIndex + 4) else ""
+        return normalize("$mountPrefix/${itemPath.trimStart('/')}")
+    }
+
+    private fun normalize(path: String): String {
+        val collapsed = path.replace('\\', '/').replace(Regex("/+"), "/")
+        val withLeading = if (collapsed.startsWith("/")) collapsed else "/$collapsed"
+        return withLeading.trimEnd('/').ifEmpty { "/" }
     }
 
     /** 从 /api/auth/login 响应里提取 token；失败返回 null。 */
@@ -91,46 +121,75 @@ object AlistDirectLinkResolver {
         return null
     }
 
-    /** 登录拿 token。无账号密码时返回 null（匿名访问）。 */
-    private fun login(root: String, config: OpenListConfig, client: OkHttpClient): String? {
-        if (config.username.isBlank() && config.password.isBlank()) return null
-        val payload = JSONObject()
+    /**
+     * 带详细错误原因的解析。任何一步失败都返回可显示的中文原因，
+     * 让调用方不再静默回退 WebDAV、也不再显示误导性的「网盘路径不存在」。
+     */
+    fun resolveDetailed(config: OpenListConfig, path: String, client: OkHttpClient): AlistResolveResult {
+        val root = apiRoot(config.baseUrl)
+            ?: return AlistResolveResult(error = "网盘地址格式有误，请检查 WebDAV 地址")
+        if (config.username.isBlank() && config.password.isBlank()) {
+            return AlistResolveResult(error = "未填写网盘账号密码，请填入登录 AList 网页用的账号密码")
+        }
+
+        // 1) 登录拿 token
+        val loginPayload = JSONObject()
             .put("username", config.username)
             .put("password", config.password)
             .toString()
-        val request = Request.Builder()
-            .url("$root/api/auth/login")
-            .post(payload.toRequestBody(JSON))
-            .build()
-        return client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return null
-            parseToken(response.body?.string())
+        val token = try {
+            client.newCall(
+                Request.Builder().url("$root/api/auth/login").post(loginPayload.toRequestBody(JSON)).build()
+            ).execute().use { response ->
+                val body = response.body?.string()
+                if (!response.isSuccessful) {
+                    return AlistResolveResult(error = "AList 登录失败(HTTP ${response.code})，请检查账号密码")
+                }
+                parseToken(body) ?: return AlistResolveResult(error = "AList 登录失败：账号或密码错误")
+            }
+        } catch (e: Exception) {
+            return AlistResolveResult(error = "连接 AList 失败：${e.message ?: "网络错误"}")
         }
-    }
 
-    /** 解析文件的可播放直链。任一步失败返回 null，调用方回退 WebDAV。 */
-    fun resolve(config: OpenListConfig, path: String, client: OkHttpClient): AlistDirectLink? {
-        val root = apiRoot(config.baseUrl) ?: return null
-        val token = login(root, config, client)
-        val payload = JSONObject()
-            .put("path", path)
+        // 2) 用完整路径拿签名直链
+        val apiPath = apiPath(config.baseUrl, path)
+        val linkPayload = JSONObject()
+            .put("path", apiPath)
             .put("password", "")
             .toString()
         val builder = Request.Builder().url("$root/api/fs/link")
-        if (!token.isNullOrBlank()) builder.header("Authorization", token)
-        builder.post(payload.toRequestBody(JSON))
-        return client.newCall(builder.build()).execute().use { response ->
-            if (!response.isSuccessful) return null
-            parseLink(response.body?.string())
+        if (token.isNotBlank()) builder.header("Authorization", token)
+        builder.post(linkPayload.toRequestBody(JSON))
+
+        val link = try {
+            client.newCall(builder.build()).execute().use { response ->
+                val body = response.body?.string()
+                if (!response.isSuccessful) {
+                    return AlistResolveResult(error = "获取播放直链失败(HTTP ${response.code})")
+                }
+                val json = runCatching { JSONObject(body.orEmpty()) }.getOrNull()
+                if (json == null || json.optInt("code", -1) != 200) {
+                    val msg = json?.optString("message")?.takeIf { it.isNotBlank() } ?: "未知错误"
+                    return AlistResolveResult(error = "获取播放直链失败：$msg")
+                }
+                parseLink(body) ?: return AlistResolveResult(error = "播放直链为空，请检查文件路径($apiPath)")
+            }
+        } catch (e: Exception) {
+            return AlistResolveResult(error = "获取播放直链失败：${e.message ?: "网络错误"}")
         }
+        return AlistResolveResult(link = link)
     }
 
-    /** 构造带配置超时与证书策略的客户端。 */
+    /** 兼容旧调用：只返回直链或 null。 */
+    fun resolve(config: OpenListConfig, path: String, client: OkHttpClient): AlistDirectLink? =
+        resolveDetailed(config, path, client).link
+
+    /** 构造带配置超时与证书策略的客户端。网络较慢时放宽超时，避免直链解析被误判为失败。 */
     fun buildClient(allowInsecureTls: Boolean): OkHttpClient {
         return WebDavClient.defaultHttpClient(allowInsecureTls).newBuilder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .callTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(40, TimeUnit.SECONDS)
+            .callTimeout(90, TimeUnit.SECONDS)
             .build()
     }
 }
