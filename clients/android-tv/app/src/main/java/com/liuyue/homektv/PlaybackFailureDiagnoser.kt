@@ -64,16 +64,18 @@ object PlaybackFailureDiagnoser {
         }
         if (probe.code != 404) return describeStatus(probe.code)
 
-        // 首跳就是 404：WebDAV 端点直接拒绝，说明路径或认证有问题
+        // 带 Range 失败、不带 Range 成功：OpenList/AList 对分段请求处理有问题。
+        // 注意：首跳探测也带 Range，所以「首跳 404 + noRange 成功」同样是 Range 问题，
+        // 不能误判成路径不存在（文件其实存在，只是 Range 请求被拒）。
+        if (probe.noRangeCode in 200..299) {
+            return "播放失败：网盘不支持分段请求（Range 导致 404），请升级 OpenList/AList 或检查反向代理配置"
+        }
+        // 首跳就是 404，且不带 Range 也失败：WebDAV 端点确实拒绝该路径或认证
         if (probe.firstHopCode == 404) {
             return "播放失败：网盘路径不存在（404），请检查网盘设置里的搜索根目录与文件路径"
         }
         // 首跳是重定向、最终 404：问题出在重定向后的网盘直链
         if (probe.firstHopCode in 300..399) {
-            // 带 Range 失败、不带 Range 成功：OpenList 对分段请求处理有问题
-            if (probe.noRangeCode != null && probe.noRangeCode in 200..299) {
-                return "播放失败：网盘不支持分段请求（Range 导致 404），请升级 OpenList/AList 到最新版"
-            }
             return "播放失败：网盘下载地址失效（重定向后 404），请升级 OpenList/AList 或检查反向代理"
         }
         return describeStatus(probe.code)

@@ -85,26 +85,34 @@ class PlaybackFailureDiagnoserTest {
     @Test
     fun distinguishes404Sources() {
         val url = "https://pan.example.com/dav/a.mkv"
-        // 首跳即 404：WebDAV 路径问题
+        // 首跳即 404，且不带 Range 也失败：WebDAV 路径问题
         val direct = PlaybackFailureDiagnoser.describe(
-            PlaybackProbe.HttpStatus(code = 404, firstHopCode = 404),
+            PlaybackProbe.HttpStatus(code = 404, firstHopCode = 404, noRangeCode = 404),
             url,
         )
         assertTrue(direct.contains("路径不存在"))
 
         // 首跳重定向、最终 404：直链失效
         val redirect = PlaybackFailureDiagnoser.describe(
-            PlaybackProbe.HttpStatus(code = 404, firstHopCode = 302, redirectCount = 1),
+            PlaybackProbe.HttpStatus(code = 404, firstHopCode = 302, redirectCount = 1, noRangeCode = 404),
             url,
         )
         assertTrue(redirect.contains("下载地址失效"))
 
-        // 带 Range 404、不带 Range 200：OpenList 分段请求问题
+        // 带 Range 404、不带 Range 200（首跳重定向）：OpenList 分段请求问题
         val rangeIssue = PlaybackFailureDiagnoser.describe(
             PlaybackProbe.HttpStatus(code = 404, firstHopCode = 302, noRangeCode = 200),
             url,
         )
         assertTrue(rangeIssue.contains("分段请求"))
+
+        // 关键：首跳即 404（因首跳也带 Range），但不带 Range 成功 → 同样是 Range 问题，不能误判路径不存在
+        val firstHopRangeIssue = PlaybackFailureDiagnoser.describe(
+            PlaybackProbe.HttpStatus(code = 404, firstHopCode = 404, noRangeCode = 206),
+            url,
+        )
+        assertTrue(firstHopRangeIssue.contains("分段请求"))
+        assertFalse(firstHopRangeIssue.contains("路径不存在"))
     }
 
     @Test
