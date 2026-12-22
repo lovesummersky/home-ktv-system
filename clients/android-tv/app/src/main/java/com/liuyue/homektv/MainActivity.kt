@@ -139,6 +139,10 @@ class MainActivity : Activity() {
     private var directLinkRequestSeq = 0
     // 最近一次 AList 直链解析失败原因；回退 WebDAV 仍失败时优先显示它，避免误导成"网盘路径不存在"
     private var lastDirectLinkError: String? = null
+    // 直链起播失败时的一次性 WebDAV 回退（标题/地址/账号），成功起播或用掉后清空，避免死循环
+    private var pendingWebDavFallbackTitle: String? = null
+    private var pendingWebDavFallbackUrl: String? = null
+    private var pendingWebDavFallbackAuth: Pair<String, String>? = null
     private var lastError: String? = null
     private var playbackPaused = false
     private var audioTrackReadTimedOut = false
@@ -148,6 +152,7 @@ class MainActivity : Activity() {
         if (!::mediaPlayer.isInitialized || mediaPlayer.isPlaying) return@Runnable
         val label = currentStatusLabel
         if (label.contains("正在打开") || label.contains("缓冲") || label.contains("准备")) {
+            if (tryWebDavFallback("直链打开超时")) return@Runnable
             setStatus("播放失败：打开超时，正在诊断原因")
             diagnosePlaybackFailure("播放失败：打开超时，请检查网盘地址、账号密码或文件编码")
         }
@@ -1378,6 +1383,10 @@ class MainActivity : Activity() {
                 if (seq != directLinkRequestSeq) return@post
                 if (result.link != null) {
                     lastDirectLinkError = null
+                    // 直链被网盘拒绝（403/404/超时）时自动改走 WebDAV 再试一次，不直接报失败
+                    pendingWebDavFallbackTitle = item.name
+                    pendingWebDavFallbackUrl = webDavUrl
+                    pendingWebDavFallbackAuth = auth
                     playUrl(
                         url = result.link.url,
                         title = item.name,
@@ -1385,6 +1394,7 @@ class MainActivity : Activity() {
                         fromQueue = true,
                     )
                 } else {
+                    clearWebDavFallback()
                     // 记住直链解析失败原因；若回退的 WebDAV 也失败，诊断会优先显示它
                     lastDirectLinkError = result.error
                     playUrl(
@@ -1401,6 +1411,28 @@ class MainActivity : Activity() {
     private fun playQueueStep(step: () -> QueueItem?): Boolean {
         val item = step() ?: return false
         playQueueItem(item)
+        return true
+    }
+
+    private fun clearWebDavFallback() {
+        pendingWebDavFallbackTitle = null
+        pendingWebDavFallbackUrl = null
+        pendingWebDavFallbackAuth = null
+    }
+
+    /** 直链起播失败时改走 WebDAV 地址重试一次；没有待回退地址时返回 false。 */
+    private fun tryWebDavFallback(reason: String): Boolean {
+        val url = pendingWebDavFallbackUrl ?: return false
+        if (roomModeActive || url == currentMediaUrl) {
+            clearWebDavFallback()
+            return false
+        }
+        val title = pendingWebDavFallbackTitle
+        val auth = pendingWebDavFallbackAuth
+        clearWebDavFallback()
+        Log.w(TAG, "Direct link failed ($reason), falling back to WebDAV for $title")
+        setStatus("直链播放失败，正在改用 WebDAV 重试")
+        playUrl(url = url, title = title, httpAuth = auth, fromQueue = true)
         return true
     }
 
@@ -1840,6 +1872,7 @@ class MainActivity : Activity() {
         directLink: AlistDirectLink? = null,
     ) {
         currentMediaUrl = url
+        if (!fromQueue) clearWebDavFallback()
         if (!roomModeActive) {
             playbackFromQueue = fromQueue
             renderPairingOverlay(TvPairingOverlayState.from(roomModeActive = false, snapshot = null))
@@ -2025,6 +2058,7 @@ class MainActivity : Activity() {
             MediaPlayer.Event.Buffering -> setStatus("缓冲中 ${event.buffering.toInt()}%")
             MediaPlayer.Event.Playing -> {
                 roomHandler.removeCallbacks(playbackOpenTimeoutRunnable)
+                clearWebDavFallback()
                 playbackPaused = false
                 if (!roomModeActive) {
                     lastError = null
@@ -2087,6 +2121,9 @@ class MainActivity : Activity() {
                 }
                 playbackPaused = false
                 if (recoverFromPlaybackError()) {
+                    return
+                }
+                if (tryWebDavFallback("libVLC EncounteredError")) {
                     return
                 }
                 setStatus("播放失败")

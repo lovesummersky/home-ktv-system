@@ -223,6 +223,9 @@ class ControllerServer(
         return session.parameters[name]?.firstOrNull().orEmpty()
     }
 
+    // 注意：手机页 postJson 必须带 charset=utf-8。NanoHTTPD 在 Content-Type
+    // 没写 charset 时按 US-ASCII 解码 body，中文路径会变成一串 ?，
+    // 之后拿这个路径去 AList 取直链必然 object not found。
     private fun bodyJson(session: IHTTPSession): JSONObject {
         val files = HashMap<String, String>()
         runCatching { session.parseBody(files) }
@@ -389,7 +392,7 @@ label.check input{width:18px;height:18px;flex:0 0 auto;padding:0;accent-color:#2
 function el(id){return document.getElementById(id)}
 function fmt(ms){if(!ms||ms<0){return '00:00'}var s=Math.floor(ms/1000);var m=Math.floor(s/60);s=s%60;return (m<10?'0':'')+m+':'+(s<10?'0':'')+s}
 function getJson(url){return fetch(url).then(function(r){return r.json()})}
-function postJson(url,body){return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}).then(function(r){return r.json()})}
+function postJson(url,body){return fetch(url,{method:'POST',headers:{'Content-Type':'application/json; charset=utf-8'},body:JSON.stringify(body||{})}).then(function(r){return r.json()})}
 var lastStatus=null;
 var settingsPrefilled=false;
 var compatPrefilled=false;

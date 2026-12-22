@@ -135,6 +135,9 @@ class ControllerServerTest {
         assertTrue(body.contains("HomeKTV"))
         assertTrue(body.contains("搜索点歌"))
         assertTrue(body.contains("/api/search"))
+        // 回归：postJson 必须声明 charset=utf-8，否则 NanoHTTPD 按 US-ASCII
+        // 解码，中文歌名路径变 ? 后播放必然 object not found
+        assertTrue(body.contains("application/json; charset=utf-8"))
     }
 
     @Test

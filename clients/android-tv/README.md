@@ -124,13 +124,13 @@ adb shell am start -W -n com.liuyue.homektv/.MainActivity --ez compatMode false
 实现要点：
 
 - 列目录用 WebDAV：`PROPFIND Depth: 1` + Basic Auth（凭据写入 URL userinfo 与 `:http-user` / `:http-pwd`，日志脱敏）。
-- 播放优先走 AList 原生 API 直链：`POST /api/auth/login` 拿 token → `POST /api/fs/link` 拿带签名的直链及随行 `User-Agent` / `Referer`（写入 libVLC 的 `:http-user-agent` / `:http-referrer`），与 AList 网页播放同一条链路。这是为了绕开 WebDAV GET 对夸克等网盘返回 404 的问题（列目录正常、网页能播、WebDAV GET 却 404）；解析在后台线程进行，带竞态保护，解析失败时回退到 WebDAV 文件地址。
+- 播放优先走 AList 原生 API：`POST /api/auth/login` 拿 token → `POST /api/fs/link` 拿带签名的直链及随行请求头（真实响应字段是单数 `header` 且值为数组，`User-Agent` / `Referer` 写入 libVLC 的 `:http-user-agent` / `:http-referrer`）。`fs/link` 只允许管理员账号，非管理员或直链要求 Cookie（libVLC 发不了）时改用普通用户接口 `POST /api/fs/get` 的 `raw_url`（网页播放同款，可能是 `/p/...` 代理签名地址）。这是为了绕开 WebDAV GET 对夸克等网盘返回 404 的问题（列目录正常、网页能播、WebDAV GET 却 404）；解析在后台线程进行，带竞态保护，解析失败时回退到 WebDAV 文件地址，直链起播失败/超时也会自动改走 WebDAV 重试一次。
 - 搜索限制：最多 200 条结果、240 个目录、5 层深度、20 秒超时，超出会返回 `truncated=true`。
 - 限流保护：目录扫描并发 3 路，所有 PROPFIND 请求经 `RequestPacer` 节流（默认 180ms 间隔 ≈ 5.5 req/s）；遇到 429/503 时按 `Retry-After` 与指数退避（间隔最多翻倍到 2s）自动重试 3 次，连续成功后缓慢恢复。多次重试仍被限流会提示「429 请求过于频繁」，此时把搜索根目录设小一些即可。
 - 媒体过滤：常见视频（mkv/mp4/avi/mov/ts/mpg/rmvb 等）与音频（mp3/flac/wav/m4a 等）扩展名。
 - 默认密码以明文存于应用私有 SharedPreferences，仅面向家庭局域网使用。
 - 音轨显示：起播后每 400ms 轮询一次 `audioTracks`（最多 4.8 秒），读到就显示「音轨 x/y」；libVLC 对 WebDAV 流一直不给轨道列表时回落为「默认音轨」，不会卡在「正在读取音轨」。
-- 手机遥控页会同步电视端的真实状态（含「准备中」与错误信息）；媒体打开期间播放按钮显示「准备中」并禁用，避免对尚未打开的流重复发播放指令；25 秒仍未开始播放会提示「播放失败：打开超时」。
+- 手机遥控页会同步电视端的真实状态（含「准备中」与错误信息）；媒体打开期间播放按钮显示「准备中」并禁用，避免对尚未打开的流重复发播放指令；60 秒仍未开始播放会先自动回退 WebDAV 重试，仍失败才提示「播放失败：打开超时」。
 - 播放失败诊断：libVLC 的 `EncounteredError` 事件不带错误码，401/404/限流/编码不支持都会触发同一事件。失败后 TV 端在后台对媒体地址做一组轻量探测（同源才带 Basic Auth、按配置放宽证书）：首跳状态、跟随重定向后的最终状态、以及「不带 Range」的对照状态。据此把结果转成中文原因，电视 HUD 与手机状态行同步显示。
   - 404 会进一步区分来源：`网盘路径不存在`（带/不带 Range 均 404，请检查搜索根目录与文件路径）、`下载地址失效（重定向后 404）`（AList 直链/反代问题，升级 OpenList 或检查反向代理）、`网盘不支持分段请求（Range 导致 404）`（带 Range 失败、不带 Range 成功，此时文件其实存在）、`服务端曲库找不到文件`（房间模式 `/media/nas/...`，文件未导入到服务器 NAS 目录）。
   - 判定顺序：先用「不带 Range 的对照结果」排除 Range 误判，再区分路径/重定向问题，避免把 AList 拒绝 Range 请求误报成「文件不存在」。
