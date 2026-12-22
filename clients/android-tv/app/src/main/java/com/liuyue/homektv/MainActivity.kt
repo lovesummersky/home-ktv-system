@@ -156,6 +156,16 @@ class MainActivity : Activity() {
      */
     private fun diagnosePlaybackFailure(fallback: String) {
         val url = currentMediaUrl
+        // 房间模式的服务端网关相对路径（/media/nas/...）：直接给出针对性提示，无需探测
+        if (!url.isNullOrBlank() && PlaybackFailureDiagnoser.isGatewayUrl(url)) {
+            val message = PlaybackFailureDiagnoser.describe(
+                PlaybackProbe.HttpStatus(404, firstHopCode = 404),
+                url,
+            )
+            lastError = message
+            setStatus(message)
+            return
+        }
         if (url.isNullOrBlank() || (!url.startsWith("http://", true) && !url.startsWith("https://", true))) {
             lastError = fallback
             setStatus(fallback)

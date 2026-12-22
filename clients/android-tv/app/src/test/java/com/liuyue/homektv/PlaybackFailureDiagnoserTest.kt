@@ -81,4 +81,54 @@ class PlaybackFailureDiagnoserTest {
         assertTrue(strict.connectTimeoutMillis <= 10_000L)
         assertTrue(strict.callTimeoutMillis <= 15_000L)
     }
+
+    @Test
+    fun distinguishes404Sources() {
+        val url = "https://pan.example.com/dav/a.mkv"
+        // 首跳即 404：WebDAV 路径问题
+        val direct = PlaybackFailureDiagnoser.describe(
+            PlaybackProbe.HttpStatus(code = 404, firstHopCode = 404),
+            url,
+        )
+        assertTrue(direct.contains("路径不存在"))
+
+        // 首跳重定向、最终 404：直链失效
+        val redirect = PlaybackFailureDiagnoser.describe(
+            PlaybackProbe.HttpStatus(code = 404, firstHopCode = 302, redirectCount = 1),
+            url,
+        )
+        assertTrue(redirect.contains("下载地址失效"))
+
+        // 带 Range 404、不带 Range 200：OpenList 分段请求问题
+        val rangeIssue = PlaybackFailureDiagnoser.describe(
+            PlaybackProbe.HttpStatus(code = 404, firstHopCode = 302, noRangeCode = 200),
+            url,
+        )
+        assertTrue(rangeIssue.contains("分段请求"))
+    }
+
+    @Test
+    fun recognizesGatewayUrlAndGivesServerHint() {
+        assertTrue(PlaybackFailureDiagnoser.isGatewayUrl("/media/nas/asset-1"))
+        assertTrue(PlaybackFailureDiagnoser.isGatewayUrl("http://ktv.local/media/nas/asset-1"))
+        assertTrue(PlaybackFailureDiagnoser.isGatewayUrl("http://ktv.local/media/ktv-index/x/raw"))
+        assertFalse(PlaybackFailureDiagnoser.isGatewayUrl("http://pan.example.com/dav/a.mkv"))
+
+        val message = PlaybackFailureDiagnoser.describe(
+            PlaybackProbe.HttpStatus(404, firstHopCode = 404),
+            "/media/nas/asset-1",
+        )
+        assertTrue(message.contains("服务端曲库"))
+        assertTrue(message.contains("本地点歌"))
+    }
+
+    @Test
+    fun non404HttpStatusStillUsesSimpleMapping() {
+        val url = "https://pan.example.com/dav/a.mkv"
+        val unauthorized = PlaybackFailureDiagnoser.describe(
+            PlaybackProbe.HttpStatus(401, firstHopCode = 401),
+            url,
+        )
+        assertEquals(PlaybackFailureDiagnoser.describeStatus(401), unauthorized)
+    }
 }
